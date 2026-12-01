@@ -1,0 +1,3480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QMX DSP Receive</title>
+<script>
+// Runs in <head>, before the body renders, so a light-mode user never sees a
+// flash of the dark theme. Saved choice wins; otherwise follow the OS setting.
+(function(){
+  var t = null;
+  try { t = localStorage.getItem('qmx-dsp-theme'); } catch(e){}
+  if (t !== 'light' && t !== 'dark') {
+    t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  }
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
+<style>
+:root{
+  --bg:#0e1116; --panel:#161b22; --panel2:#1c2330; --border:#2a3544;
+  --text:#d8e0ea; --text2:#8b9bb0; --accent:#4ea1ff; --accent2:#2d7fd6;
+  --green:#3fb950; --amber:#d29922; --red:#f85149; --key:#ffd166;
+  /* surfaces that used to be hardcoded */
+  --scope-bg:#0a0d12; --well:#0a0d12; --note-bg:#1a2430; --lamp-off:#333;
+  --pill-on-b:#1f6f2e; --pill-warn-b:#6b4c0e; --pill-off-b:#6e2b28; --danger:#8b2c28;
+  --knob-a:#16222e; --knob-b:#0c1218; --knob-c:#080c10;
+  /* scope traces — read by the canvas code via getComputedStyle */
+  --tr-env:#3fb950; --tr-thr:#d29922; --tr-noise:#44506b; --tr-s:#4ea1ff;
+  --tr-key:rgba(255,209,102,0.85);
+  color-scheme:dark;
+}
+/* Light theme. Traces are darkened relative to dark mode: the dark-mode
+   greens and ambers are tuned to glow against near-black and wash out
+   against white, so they need more contrast here, not the same hex. */
+:root[data-theme="light"]{
+  --bg:#f3f5f8; --panel:#ffffff; --panel2:#edf0f4; --border:#cdd5df;
+  --text:#1b2430; --text2:#57667a; --accent:#1f6fd1; --accent2:#1f6fd1;
+  --green:#1a7f37; --amber:#9a6700; --red:#cf222e; --key:#c98f00;
+  --scope-bg:#fbfcfe; --well:#e4e9ef; --note-bg:#e8f1fc; --lamp-off:#c5ccd5;
+  --pill-on-b:#8fcf9f; --pill-warn-b:#e2c07a; --pill-off-b:#eba4a8; --danger:#cf222e;
+  --knob-a:#f4f6f9; --knob-b:#d8dee6; --knob-c:#bcc5d0;
+  --tr-env:#1a7f37; --tr-thr:#b07800; --tr-noise:#9aa6b6; --tr-s:#1f6fd1;
+  --tr-key:rgba(201,143,0,0.85);
+  color-scheme:light;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);
+  font-size:14px;padding:14px;max-width:1180px;margin:0 auto}
+h1{font-size:1.15rem;font-weight:600;letter-spacing:.02em}
+h1 span{color:var(--accent)}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;
+  padding-bottom:12px;border-bottom:1px solid var(--border)}
+.pill{font-size:.72rem;padding:3px 10px;border-radius:99px;border:1px solid var(--border);
+  background:var(--panel2);color:var(--text2);white-space:nowrap}
+.pill.on{color:var(--green);border-color:var(--pill-on-b)}
+.pill.warn{color:var(--amber);border-color:var(--pill-warn-b)}
+.pill.off{color:var(--red);border-color:var(--pill-off-b)}
+
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+@media(max-width:860px){.grid{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px}
+.panel h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.09em;color:var(--text2);
+  margin-bottom:12px;font-weight:600}
+.row{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.row:last-child{margin-bottom:0}
+label{font-size:.82rem;color:var(--text2);min-width:104px}
+select,input[type=text]{background:var(--panel2);color:var(--text);border:1px solid var(--border);
+  border-radius:5px;padding:6px 8px;font-size:.84rem;flex:1;min-width:120px}
+select:focus,input:focus{outline:none;border-color:var(--accent)}
+input[type=range]{flex:1;min-width:110px;accent-color:var(--accent)}
+button{background:var(--accent2);color:#fff;border:none;border-radius:5px;padding:8px 15px;
+  font-size:.85rem;cursor:pointer;font-weight:500;transition:opacity .15s}
+button:hover{opacity:.87}
+button:disabled{opacity:.35;cursor:not-allowed}
+button.ghost{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
+button.danger{background:var(--danger)}
+.val{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:.8rem;color:var(--accent);
+  min-width:58px;text-align:right}
+.hint{font-size:.74rem;color:var(--text2);line-height:1.55;margin-top:9px}
+.modebar{display:flex;gap:6px;margin-bottom:12px}
+.modebtn{flex:1;text-align:center;padding:7px;border-radius:5px;background:var(--panel2);
+  border:1px solid var(--border);cursor:pointer;font-size:.82rem;color:var(--text2)}
+.modebtn.active{background:var(--accent2);color:#fff;border-color:var(--accent2)}
+canvas{width:100%;height:120px;display:block;background:var(--scope-bg);border:1px solid var(--border);
+  border-radius:5px}
+.meters{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.meter{background:var(--panel2);border:1px solid var(--border);border-radius:5px;padding:8px;text-align:center}
+.meter .m-val{font-family:ui-monospace,monospace;font-size:1.05rem;color:var(--accent)}
+.meter .m-lbl{font-size:.65rem;color:var(--text2);letter-spacing:.06em;margin-top:2px}
+#keyLamp{width:13px;height:13px;border-radius:50%;background:var(--lamp-off);border:1px solid var(--border);
+  transition:background .03s}
+#keyLamp.down{background:var(--key);box-shadow:0 0 9px var(--key)}
+.blendnote{font-size:.72rem;padding:7px 9px;border-radius:5px;background:var(--note-bg);
+  border-left:2px solid var(--accent);color:var(--text2);line-height:1.5;margin-top:9px}
+.hidden{display:none}
+.pill.tx{color:#fff;background:var(--red);border-color:var(--red);animation:txblink 1s steps(2,start) infinite}
+@keyframes txblink{to{opacity:.45}}
+.txbanner{display:none;margin:0 0 14px;padding:12px 14px;border-radius:8px;border:2px solid var(--red);
+  background:color-mix(in srgb, var(--red) 12%, var(--panel));color:var(--text);line-height:1.5;font-size:.86rem}
+.txbanner.show{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.txbanner b{color:var(--red)}
+.txbanner button{background:var(--red)}
+.theme-btn{background:var(--panel2);border:1px solid var(--border);color:var(--text);
+  padding:4px 10px;font-size:.78rem;border-radius:99px;line-height:1.2}
+.theme-btn:hover{border-color:var(--accent);opacity:1}
+/* Tuning knob — lifted from qmx-health-dashboard FinalV19, including the
+   conic-gradient knurling and the ::before/::after pointer. Dashboard palette
+   vars are mapped onto this tool's palette below. */
+.knob-card{text-align:center;outline:none}
+.knob-card:focus,.knob-card.knob-hot{border-color:var(--accent)}
+.tuning-knob-container{width:132px;height:132px;position:relative;margin:6px auto;cursor:default}
+.tuning-knob{
+  width:100%;height:100%;border-radius:50%;position:relative;cursor:default;
+  box-shadow:0 8px 20px rgba(0,0,0,0.6),
+             inset 0 3px 5px rgba(255,255,255,0.12),
+             inset 0 -3px 5px rgba(0,0,0,0.4);
+  transform:rotate(-90deg);
+  border:2px solid var(--border);
+  background-image:
+    repeating-conic-gradient(rgba(255,255,255,0.06) 0deg, rgba(0,0,0,0.08) 5deg, rgba(255,255,255,0.06) 10deg),
+    linear-gradient(135deg,var(--knob-a),var(--knob-b),var(--knob-c));
+  display:flex;justify-content:center;align-items:center;
+}
+.tuning-knob::before{
+  content:"";position:absolute;width:0;height:0;
+  border-left:4px solid transparent;border-right:4px solid transparent;
+  border-bottom:10px solid var(--accent);
+  top:8px;left:50%;transform:translateX(-50%);z-index:4;
+  filter:drop-shadow(0 0 4px var(--accent));
+}
+.tuning-knob::after{
+  content:"";position:absolute;width:3px;height:44px;
+  background:linear-gradient(to top,var(--accent) 0%,var(--accent) 80%,transparent 80%);
+  top:14px;left:50%;transform:translateX(-50%);z-index:3;
+  box-shadow:0 0 6px var(--accent);
+}
+.tuning-knob-center{
+  width:42px;height:42px;border-radius:50%;
+  background:linear-gradient(135deg,var(--panel2),var(--bg));
+  box-shadow:inset 0 2px 6px rgba(0,0,0,0.6);
+  border:1px solid var(--border);position:relative;z-index:2;
+}
+.knob-hint{font-size:.68rem;color:var(--text2);margin-top:6px;letter-spacing:.02em}
+#vfo-freq-knob{font-family:ui-monospace,monospace;font-size:1.15rem;color:var(--accent);margin-top:6px}
+.lvlwrap{flex:1;height:11px;background:var(--well);border:1px solid var(--border);
+  border-radius:3px;overflow:hidden;min-width:110px;position:relative}
+.lvlbar{height:100%;width:0%;background:linear-gradient(90deg,#3fb950 0%,#3fb950 62%,#d29922 82%,#f85149 100%);
+  transition:width .06s linear}
+#spec{height:230px;cursor:crosshair}
+#decText{height:120px;overflow-y:auto;background:var(--well);border:1px solid var(--border);border-radius:5px;
+  padding:7px 9px;font-family:ui-monospace,"JetBrains Mono",monospace;font-size:1.02rem;line-height:1.5;
+  white-space:pre-wrap;word-break:break-word;color:var(--text)}
+#catLog{height:150px;overflow-y:auto;background:var(--well);border:1px solid var(--border);border-radius:5px;
+  padding:5px 8px;font-family:ui-monospace,"JetBrains Mono",monospace;font-size:.76rem;line-height:1.45;margin-bottom:10px}
+#catLog .ln{white-space:nowrap}
+#catLog .t{color:var(--text2);margin-right:6px}
+#catLog .tx{color:var(--accent)}
+#catLog .rx{color:var(--green)}
+#catLog .info{color:var(--amber)}
+.iqwarn{font-size:.76rem;color:var(--amber);margin-top:6px}
+.iqstat{font-family:ui-monospace,monospace;font-size:.74rem;color:var(--text2)}
+#clipInd.clip{color:var(--red);font-weight:700}
+#clipInd.ok{color:var(--text2)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>QMX <span>DSP Receive</span></h1>
+  <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap">
+    <span class="pill off" id="audioPill">Audio idle</span>
+    <span class="pill off" id="catPill">CAT off</span>
+    <span class="pill" id="modePill">Mode —</span>
+    <span class="pill hidden" id="iqPill">IQ</span>
+    <span class="pill hidden" id="txPill">TX</span>
+    <button class="theme-btn" id="themeBtn" title="Switch light / dark">☀ Light</button>
+  </div>
+</header>
+
+<div class="txbanner" id="txBanner">
+  <div style="flex:1;min-width:260px">
+    <b>The radio is transmitting.</b> If no antenna or dummy load is connected, stop it now.
+    A transmission you did not start is often the <b>Virtual U3S beacon schedule</b>, which keys the
+    radio on its own timetable, or the QMX's digital mode picking up PC audio.
+    <span id="txWhy" style="color:var(--text2)"></span>
+  </div>
+  <button id="forceRx">Force receive (RX)</button>
+</div>
+
+<div class="grid">
+
+  <!-- ── LEFT: setup ── -->
+  <div>
+    <div class="panel" style="margin-bottom:14px">
+      <h2>Audio path</h2>
+      <div class="row">
+        <label for="inDev">Input (QMX)</label>
+        <select id="inDev"><option value="">— click Start to grant permission —</option></select>
+      </div>
+      <div class="row">
+        <label for="outDev">Output</label>
+        <select id="outDev"><option value="">System default</option></select>
+      </div>
+      <div class="row">
+        <label for="inType">Input type</label>
+        <select id="inType">
+          <option value="audio" selected>Audio — any rig (mic / line / QMX normal)</option>
+          <option value="iq">IQ — QMX IQ mode or an SDR (stereo I/Q)</option>
+        </select>
+      </div>
+      <div id="iqOpts" class="hidden" style="border-left:2px solid var(--accent);padding-left:10px;margin-bottom:10px">
+        <div class="row">
+          <label for="nbOn">Noise blanker</label>
+          <input type="checkbox" id="nbOn" style="flex:none;width:auto">
+          <input type="range" id="nbThr" min="3" max="20" step="1" value="8" title="Lower = more sensitive">
+          <span class="val" id="nbThrV">8×</span>
+        </div>
+        <div class="row">
+          <label for="iqBal">Auto IQ balance</label>
+          <input type="checkbox" id="iqBal" checked style="flex:none;width:auto">
+          <span class="iqstat" id="balV">—</span>
+        </div>
+        <div class="row">
+          <label for="sbSel">SSB sideband</label>
+          <select id="sbSel">
+            <option value="auto" selected>Follow radio (LSB/USB)</option>
+            <option value="usb">USB</option>
+            <option value="lsb">LSB</option>
+          </select>
+        </div>
+        <div class="row">
+          <label for="iqSwap">Swap I / Q</label>
+          <input type="checkbox" id="iqSwap" style="flex:none;width:auto">
+          <span style="font-size:.74rem;color:var(--text2)">tick if signals move the wrong way when you tune</span>
+        </div>
+        <div class="row">
+          <label for="iqCal">Frequency trim</label>
+          <input type="number" id="iqCal" value="0" step="1" style="width:90px;flex:none;background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:5px 7px">
+          <span style="font-size:.74rem;color:var(--text2)">Hz added to the displayed listening frequency</span>
+        </div>
+        <div class="iqwarn hidden" id="iqWarn"></div>
+        <div class="hint">
+          With CAT connected the tool switches the QMX into IQ mode itself
+          (<span class="mono">Q91;</span>) and back to normal audio when you stop,
+          change input type or disconnect (<span class="mono">Q90;</span>). This is
+          session-only — never stored — and a power cycle always restores normal
+          audio. Without CAT the radio is not switched: use this for an SDR that
+          already outputs I/Q. The noise blanker works on the raw ±24 kHz signal,
+          before any narrow filtering, which is where impulses can still be cut out cleanly.
+        </div>
+      </div>
+      <div class="row">
+        <button id="startBtn">Start DSP</button>
+        <button id="stopBtn" class="ghost" disabled>Stop</button>
+        <button id="refreshDev" class="ghost">Refresh devices</button>
+      </div>
+      <div class="row">
+        <label>Input level</label>
+        <div class="lvlwrap"><div class="lvlbar" id="lvlBar"></div></div>
+        <span class="val" id="clipInd">—</span>
+      </div>
+      <div class="hint">
+        Pick the QMX's USB audio device as input. Browser capture defaults
+        (echo cancellation, noise suppression, auto gain) are force-disabled —
+        they would otherwise wreck a weak-signal path.
+      </div>
+    </div>
+
+    <div class="panel knob-card" id="knob-card-tune" tabindex="0"
+         style="margin-bottom:14px" title="Hover then drag the knob, scroll, or use the arrow keys">
+      <h2 style="text-align:left">Tuning</h2>
+      <div class="tuning-knob-container">
+        <div class="tuning-knob" id="tuningKnob"><div class="tuning-knob-center"></div></div>
+      </div>
+      <div id="vfo-freq-knob">— — —</div>
+      <div class="knob-hint">drag · scroll · or hover and use arrow keys: ↑→ up, ↓← down · 10 Hz · Shift 1 kHz · Ctrl 10 kHz</div>
+    </div>
+
+    <div class="panel" style="margin-bottom:14px">
+      <h2>Radio levels</h2>
+      <div class="row">
+        <label for="rfGain">RF gain</label>
+        <input type="range" id="rfGain" min="0" max="70" step="1" value="54" disabled>
+        <span class="val" id="rfGainV" style="min-width:92px">—</span>
+      </div>
+      <div class="row">
+        <label for="afGain">AF gain</label>
+        <input type="range" id="afGain" min="0" max="60" step="0.25" value="22.75" disabled>
+        <span class="val" id="afGainV" style="min-width:92px">—</span>
+      </div>
+      <div class="hint">
+        Sets the radio itself over CAT (<span class="mono">RG</span> and
+        <span class="mono">AG</span>). These are session-only — never written to
+        the QMX's EEPROM — so drag them as much as you like; the radio's stored
+        settings return at power-up. RF gain is per band and is read back after a
+        band change. Values shown are what the radio reports back, not just what
+        was sent. <b>Output gain</b> in the Mode panel is separate: it sets the
+        volume of the processed audio on the PC.
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>CAT — mode detection</h2>
+      <div class="row">
+        <button id="catBtn">Connect CAT</button>
+        <button id="catDisc" class="ghost" disabled>Disconnect</button>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-bottom:4px">
+        <span style="font-size:.78rem;color:var(--text2)">→ sent &nbsp; ← from radio</span>
+        <span style="display:flex;gap:8px;align-items:center">
+          <label for="logPolls" style="min-width:auto;font-size:.76rem">Show polls</label>
+          <input type="checkbox" id="logPolls" style="flex:none;width:auto">
+          <button class="ghost" id="logClear" style="padding:2px 9px;font-size:.74rem">Clear</button>
+        </span>
+      </div>
+      <div id="catLog" aria-live="off"></div>
+      <div class="row" style="align-items:baseline">
+        <label>Frequency</label>
+        <span id="freqRead" style="font-family:ui-monospace,monospace;font-size:1.32rem;
+          color:var(--accent);letter-spacing:.02em">—</span>
+      </div>
+      <div class="row">
+        <label>S-meter</label>
+        <div class="lvlwrap" style="height:13px"><div class="lvlbar" id="sBar" style="background:linear-gradient(90deg,#3fb950 0%,#3fb950 55%,#d29922 75%,#f85149 100%)"></div></div>
+        <span class="val" id="sRead">—</span>
+      </div>
+      <div class="row">
+        <label for="pollRate">Poll rate</label>
+        <select id="pollRate">
+          <option value="0">Mode only (2 s)</option>
+          <option value="1000" selected>1 s — freq + S</option>
+          <option value="500">500 ms — smoother S trace</option>
+          <option value="250">250 ms — heaviest</option>
+        </select>
+      </div>
+      <div class="row" id="baudRow" style="display:none" title="Only for a rig on a serial cable. Set it to the rig's CAT speed.">
+        <label for="baud">Speed</label>
+        <select id="baud">
+          <option>4800</option><option>9600</option><option>19200</option>
+          <option selected>38400</option><option>57600</option><option>115200</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="autoMode">Follow radio</label>
+        <input type="checkbox" id="autoMode" checked style="flex:none;width:auto">
+        <span style="font-size:.78rem;color:var(--text2)">poll MD; every 2 s</span>
+      </div>
+      <div class="hint">
+        Optional — without CAT just set the mode manually below. Web Serial
+        needs Chrome or Edge. A QMX or QDX connects by USB with no speed to set;
+        a rig on a serial cable shows a <b>Speed</b> box after connecting. If the
+        radio starts missing replies, slow the poll rate.
+      </div>
+    </div>
+  </div>
+
+  <!-- ── RIGHT: DSP ── -->
+  <div>
+    <div class="panel" style="margin-bottom:14px">
+      <h2>Mode</h2>
+      <div class="modebar">
+        <div class="modebtn active" data-mode="cw">CW</div>
+        <div class="modebtn" data-mode="ssb">SSB</div>
+        <div class="modebtn" data-mode="am">AM</div>
+        <div class="modebtn" data-mode="bypass">Bypass</div>
+      </div>
+
+      <!-- CW -->
+      <div id="cwPanel">
+        <div class="row">
+          <label for="morseGate">Quiet until morse</label>
+          <input type="checkbox" id="morseGate" checked style="flex:none;width:auto">
+          <span class="val" id="gateV" style="min-width:150px;text-align:left">—</span>
+        </div>
+        <div class="row">
+          <label for="cwDet">Detector</label>
+          <select id="cwDet" style="flex:none;width:auto">
+            <option value="weak" selected>Weak-signal</option>
+            <option value="classic">Classic</option>
+          </select>
+          <span class="val" id="afcV" style="min-width:120px;text-align:left">—</span>
+        </div>
+        <div class="hint" id="detHint">
+          <b>Weak-signal</b> centres itself on the tone (AFC, within ±25 Hz of the
+          pitch) and measures it over a time window matched to the sending speed,
+          which lets in far less noise than a fixed filter. On test signals it
+          copied about 4–6 dB further into the noise than Classic.
+          <b>Classic</b> is the previous detector, kept for comparison. With
+          Weak-signal, Filter Q only changes what you hear, and Debounce is not used.
+        </div>
+        <div class="row">
+          <label for="cwPitch">Signal pitch</label>
+          <input type="range" id="cwPitch" min="300" max="1200" step="10" value="700">
+          <span class="val" id="cwPitchV">700 Hz</span>
+        </div>
+        <div class="row">
+          <button id="findPitch" class="ghost" style="padding:6px 11px">Find pitch</button>
+          <label for="trackPitch" style="min-width:auto">Track</label>
+          <input type="checkbox" id="trackPitch" style="flex:none;width:auto">
+          <span class="val" id="pitchDet" style="min-width:96px">detected —</span>
+        </div>
+        <div class="row">
+          <label for="cwOut">Output pitch</label>
+          <input type="range" id="cwOut" min="300" max="1200" step="10" value="600">
+          <span class="val" id="cwOutV">600 Hz</span>
+        </div>
+        <div class="row">
+          <label for="cwBlend">Regen blend</label>
+          <input type="range" id="cwBlend" min="0" max="100" step="1" value="80">
+          <span class="val" id="cwBlendV">80%</span>
+        </div>
+        <div class="row">
+          <label for="cwQ">Filter Q</label>
+          <input type="range" id="cwQ" min="4" max="30" step="1" value="16">
+          <span class="val" id="cwQV">16</span>
+        </div>
+        <div class="row">
+          <label for="cwDeb">Debounce</label>
+          <input type="range" id="cwDeb" min="5" max="40" step="1" value="20">
+          <span class="val" id="cwDebV">20 ms</span>
+        </div>
+        <div class="row">
+          <label for="clickRej">Click rejection</label>
+          <input type="checkbox" id="clickRej" checked style="flex:none;width:auto">
+          <span class="val" id="clickV" style="min-width:110px;text-align:left">—</span>
+        </div>
+        <div class="hint">
+          Clicks and crackles (switch-mode supplies, electric fences, static) used
+          to key the regenerated tone, which then beeped on every click — it can
+          sound like feedback. Click rejection ignores anything that is gone again
+          within a few milliseconds; rejected clicks show as grey marks on the
+          Detector trace. If weak clicks still get through, raise <b>Debounce</b> to
+          30–40 ms (fine up to about 25 wpm). With no antenna connected there is
+          nothing real to hear, so some random beeps are expected.
+        </div>
+        <div class="blendnote">
+          <strong>Blend</strong> mixes regenerated tone against the filtered off-air
+          audio. Measured on synthetic signals, SNR in 2.5 kHz as WSJT-X reports it
+          (add 7 dB for SNR in 500 Hz): with the <strong>Weak-signal</strong> detector,
+          copy stays above 80% down to about <strong>−8 dB</strong> at
+          12–28 wpm, and about half the text still comes through at −10 to −12 dB.
+          Classic was good down to about −4 dB. Below that, back the blend off and
+          let your ears help — they know the language, the detector does not.
+        </div>
+      </div>
+
+      <!-- SSB -->
+      <div id="ssbPanel" class="hidden">
+        <div class="row" style="justify-content:space-between">
+          <span id="voiceLbl" style="font-size:.8rem;color:var(--text2)">SSB settings</span>
+          <button class="ghost" id="voiceReset" style="padding:4px 10px;font-size:.75rem">Reset to defaults</button>
+        </div>
+        <div class="row">
+          <label for="ssbBw">Bandwidth</label>
+          <select id="ssbBw">
+            <option value="1500">1.5 kHz — crowded</option>
+            <option value="1800">1.8 kHz</option>
+            <option value="2100">2.1 kHz</option>
+            <option value="2400" selected>2.4 kHz — standard</option>
+            <option value="2700">2.7 kHz</option>
+            <option value="3000">3.0 kHz — relaxed</option>
+            <option value="4000">4.0 kHz — AM</option>
+            <option value="5000">5.0 kHz — AM wide</option>
+          </select>
+        </div>
+        <div class="row">
+          <label for="ssbLow">Low cut</label>
+          <input type="range" id="ssbLow" min="100" max="600" step="10" value="300">
+          <span class="val" id="ssbLowV">300 Hz</span>
+        </div>
+        <div class="hint">
+          4th-order Butterworth high-pass and low-pass in cascade. Low cut trims
+          rumble and LF hiss; bandwidth sets the upper edge above it.
+        </div>
+        <div class="row hidden" id="amDetRow" style="margin-top:10px">
+          <label for="amDet">AM detector</label>
+          <select id="amDet">
+            <option value="sam" selected>Synchronous — both sidebands</option>
+            <option value="samu">Synchronous — upper only</option>
+            <option value="saml">Synchronous — lower only</option>
+            <option value="am">Envelope (plain AM)</option>
+          </select>
+          <span class="iqstat" id="pllV">—</span>
+        </div>
+        <div class="hint hidden" id="amDetHint">
+          IQ input only. Synchronous AM locks onto the carrier, so it does not
+          distort when fading takes the carrier down. If a station next door is
+          whistling or splattering, pick the sideband on the other side of it.
+          IQ AM audio is limited to 4.5 kHz.
+        </div>
+
+        <div class="row" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px">
+          <label for="nrOn">Noise reduction</label>
+          <input type="checkbox" id="nrOn" style="flex:none;width:auto">
+          <input type="range" id="nrStr" min="1" max="10" step="1" value="5">
+          <span class="val" id="nrStrV">5</span>
+        </div>
+        <div class="row">
+          <label for="anfOn">Auto-notch</label>
+          <input type="checkbox" id="anfOn" style="flex:none;width:auto">
+          <span class="val" id="anfV" style="min-width:150px;text-align:left">off</span>
+        </div>
+        <div class="hint">
+          Noise reduction: spectral subtraction with a smoothed SNR estimate to
+          keep "musical" artefacts down. Measured 4–11 dB SNR improvement with the
+          voice held within 2 dB; raise the strength for more reduction, lower it
+          if speech starts to sound watery. Auto-notch: finds steady carriers
+          (heterodynes, tuner-uppers) in the spectrum and notches them by 30 dB+
+          after about half a second. With no carrier present it touches nothing.
+        </div>
+
+        <div class="row" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px">
+          <label for="eqPreset">Equaliser</label>
+          <select id="eqPreset">
+            <option value="flat">Flat</option>
+            <option value="clarity">Speech clarity</option>
+            <option value="warm">Warm</option>
+            <option value="dx">DX punch</option>
+            <option value="custom">Custom</option>
+          </select>
+        </div>
+        <div id="eqRows"></div>
+      </div>
+
+      <div class="row" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px">
+        <label for="gain" title="Volume of the processed audio on the PC — separate from the radio's AF gain">Output gain (PC)</label>
+        <input type="range" id="gain" min="0" max="300" step="1" value="100">
+        <span class="val" id="gainV">100%</span>
+      </div>
+      <div class="row">
+        <label for="agc">AGC</label>
+        <input type="checkbox" id="agc" checked style="flex:none;width:auto">
+        <span style="font-size:.78rem;color:var(--text2)">levels the off-air path</span>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom:14px">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h2 style="margin:0" id="specTitle">Spectrum</h2>
+        <select id="specZoom" style="flex:none;min-width:0;width:auto;padding:3px 6px">
+          <option value="24000">±24 kHz</option>
+          <option value="12000" selected>±12 kHz</option>
+          <option value="6000">±6 kHz</option>
+          <option value="3000">±3 kHz</option>
+        </select>
+      </div>
+      <canvas id="spec" width="560" height="230"></canvas>
+      <div class="row" style="margin-top:8px;margin-bottom:0">
+        <span id="listenV" style="font-family:ui-monospace,monospace;font-size:.86rem;color:var(--accent)">—</span>
+      </div>
+      <div class="hint" id="specHint">
+        Click a signal to tune to it. With CAT the radio is retuned so the signal
+        lands on your CW pitch, or in the middle of the SSB passband. Without CAT,
+        in CW, the click sets the detector's pitch instead. Scroll over the display
+        to fine-tune.
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Detector</h2>
+      <canvas id="scope" width="560" height="120"></canvas>
+      <div class="meters">
+        <div class="meter"><div class="m-val" id="mSnr">—</div><div class="m-lbl" id="mSnrLbl">SNR dB</div></div>
+        <div class="meter"><div class="m-val" id="mWpm">—</div><div class="m-lbl">EST WPM</div></div>
+        <div class="meter">
+          <div class="m-val" style="display:flex;justify-content:center;align-items:center;height:1.4rem">
+            <span id="keyLamp"></span>
+          </div>
+          <div class="m-lbl">KEY</div>
+        </div>
+      </div>
+      <div class="hint">
+        Green = envelope at the signal pitch, dashed amber = decision threshold,
+        blue = radio's own S-meter, bar along the top = regenerated key state,
+        grey marks = clicks that were ignored.
+        Classic detector: if the threshold sits in the noise, raise Q or check
+        the pitch is on the signal. Weak-signal: the SNR is in 2.5 kHz, as WSJT-X
+        and the beacon monitor report it.
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:14px" id="decPanel">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h2 style="margin:0">Decoded</h2>
+        <button class="ghost" id="decClear" style="padding:2px 9px;font-size:.74rem">Clear</button>
+      </div>
+      <div id="decText" aria-live="polite"></div>
+      <div class="hint">
+        With <b>Quiet until morse</b> ticked the PC stays silent until what is
+        keyed is real morse: three valid characters in a row from the morse table,
+        at the sender's own speed. The Weak-signal detector also needs a clear peak
+        at the tone in its 1 Hz spectrum and an envelope that looks keyed; Classic
+        needs every element clearly stronger than the noise. It goes quiet again a
+        few seconds after the morse stops. The characters that opened it are shown
+        too, so nothing is lost. On test signals, Weak-signal opened on morse down
+        to about −12 dB (2.5 kHz) and not once in 60 minutes of
+        noise and clicks. A faint steady carrier right on the pitch with no station
+        can let an occasional short burst of stray letters through.
+        <b>*</b> = a character not in the table.
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── Worklet source (built as a Blob so this stays a single file) ──────
+// The DSP below is the same code verified offline against synthetic morse at
+// known SNRs before this tool was written — see the blend note in the UI for
+// the measured limits.
+const WORKLET_SRC = `
+// ── Voice-mode DSP (SSB / AM): equaliser, LMS auto-notch, noise reduction ──
+// Plain JS, no Web Audio dependency: the same source runs inside the
+// AudioWorklet and in the offline test harness. No template strings used, so
+// it can be embedded verbatim in the worklet's template literal.
+
+// ── Equaliser ─────────────────────────────────────────────────────────
+// RBJ cookbook shelves and peaks. At 0 dB every section is an exact identity,
+// so a flat EQ costs a little CPU but never colours the audio.
+function eqBiquad(type, fs, f0, Q, gainDb){
+  var A = Math.pow(10, gainDb/40), w0 = 2*Math.PI*f0/fs, c = Math.cos(w0), s = Math.sin(w0);
+  var b0,b1,b2,a0,a1,a2;
+  if(type === 'peak'){
+    var al = s/(2*Q);
+    b0 = 1+al*A; b1 = -2*c; b2 = 1-al*A; a0 = 1+al/A; a1 = -2*c; a2 = 1-al/A;
+  } else {
+    var sq = 2*Math.sqrt(A)*(s/Math.SQRT2);           // shelf slope S = 1
+    if(type === 'low'){
+      b0 = A*((A+1)-(A-1)*c+sq); b1 = 2*A*((A-1)-(A+1)*c); b2 = A*((A+1)-(A-1)*c-sq);
+      a0 = (A+1)+(A-1)*c+sq;     a1 = -2*((A-1)+(A+1)*c);  a2 = (A+1)+(A-1)*c-sq;
+    } else {
+      b0 = A*((A+1)+(A-1)*c+sq); b1 = -2*A*((A-1)+(A+1)*c); b2 = A*((A+1)+(A-1)*c-sq);
+      a0 = (A+1)-(A-1)*c+sq;     a1 = 2*((A-1)-(A+1)*c);    a2 = (A+1)-(A-1)*c-sq;
+    }
+  }
+  return { b0:b0/a0, b1:b1/a0, b2:b2/a0, a1:a1/a0, a2:a2/a0 };
+}
+var EQ_BANDS = [ ['low',200,0.707], ['peak',500,1.0], ['peak',1000,1.0], ['peak',2000,1.0], ['high',3000,0.707] ];
+function VoiceEQ(fs){
+  this.fs = fs;
+  this.st = EQ_BANDS.map(function(){ return {x1:0,x2:0,y1:0,y2:0}; });
+  this.set([0,0,0,0,0]);
+}
+VoiceEQ.prototype.set = function(g){
+  var fs = this.fs;
+  this.co = EQ_BANDS.map(function(b,i){ return eqBiquad(b[0], fs, b[1], b[2], (g && g[i]) || 0); });
+};
+VoiceEQ.prototype.process = function(x){
+  for(var i=0;i<5;i++){
+    var c=this.co[i], s=this.st[i];
+    var y = c.b0*x + c.b1*s.x1 + c.b2*s.x2 - c.a1*s.y1 - c.a2*s.y2;
+    s.x2=s.x1; s.x1=x; s.y2=s.y1; s.y1=y; x=y;
+  }
+  return x;
+};
+
+// ── Spectral-subtraction noise reduction ──────────────────────────────
+// 1024-point STFT, 75% overlap, Hann analysis and synthesis (overlap-add sums
+// to 1.5, corrected by olaScale). Noise is tracked per bin by minimum
+// statistics, so no voice-activity detector is needed and it follows slowly
+// changing band noise on its own.
+// Gain is power spectral subtraction with over-subtraction alpha and a floor
+// beta, but computed from a decision-directed SNR estimate rather than the raw
+// frame. The raw form is what produces "musical noise": isolated noise peaks
+// that survive subtraction for a single frame. Smoothing the SNR across
+// frames suppresses most of those while leaving speech onsets intact.
+function SpectralNR(fs){
+  var N = 1024; this.N = N; this.hop = 256; this.half = N/2;
+  this.win = new Float64Array(N);
+  for(var i=0;i<N;i++) this.win[i] = 0.5 - 0.5*Math.cos(2*Math.PI*i/N);   // periodic Hann
+  this.olaScale = 1/1.5;
+  this.cos = new Float64Array(N/2); this.sin = new Float64Array(N/2);
+  for(var k=0;k<N/2;k++){ this.cos[k]=Math.cos(2*Math.PI*k/N); this.sin[k]=Math.sin(2*Math.PI*k/N); }
+  this.rev = new Uint16Array(N);
+  var bits = Math.log2(N);
+  for(var r=0;r<N;r++){ var v=0; for(var b=0;b<bits;b++) if(r&(1<<b)) v|=1<<(bits-1-b); this.rev[r]=v; }
+  this.re = new Float64Array(N); this.im = new Float64Array(N);
+  this.inHist = new Float64Array(N); this.inPos = 0; this.cnt = 0;
+  this.ola = new Float64Array(N);
+  this.q = new Float64Array(4096); this.qr = 0; this.qw = 0; this.qn = 0;
+  var B = this.half + 1;
+  this.S = new Float64Array(B); this.Nest = new Float64Array(B);
+  this.Pprev = new Float64Array(B); this.Gprev = new Float64Array(B).fill(1);
+  this.U = 8; this.V = 36;                       // 8 sub-windows x 36 hops ~ 1.5 s memory
+  this.subMin = new Float64Array(B).fill(Infinity);
+  this.ring = []; for(var u=0;u<this.U;u++) this.ring.push(new Float64Array(B).fill(Infinity));
+  this.ringPos = 0; this.subCount = 0; this.frames = 0;
+  this.bias = 3.4;                               // calibrated offline: 1.5 read 3.6 dB low on pure noise
+  this.enabled = false; this.setStrength(5);
+  // Spectral auto-notch (see frame()). Replaces a time-domain LMS notch that
+  // was built first and measured: it could not both cut carriers deeply and
+  // leave voice clean, because an LMS prediction-error filter whitens anything
+  // stationary, including a voice's long-term spectrum.
+  this.notchOn = false;
+  this.m1 = new Float64Array(B);
+  this.tcnt = new Uint16Array(B); this.nf = new Float64Array(B).fill(1);
+  this.kLo = Math.max(14, Math.round(150*N/fs));
+  this.kHi = Math.min(B-14, Math.round(6000*N/fs));
+  this.notches = [];                             // centre bins currently notched (for display)
+  this.W = 40;                                   // ~0.21 s of per-bin power history
+  this.phist = new Float64Array(this.W*B); this.hpos = 0;
+  this.onGains = null; this.forcedGains = null;  // test hooks only
+  this.freeze = false;
+}
+SpectralNR.prototype.setStrength = function(s){
+  s = Math.max(1, Math.min(10, s));
+  this.alpha = 1 + 0.4*(s-1);                                  // over-subtraction 1 .. 4.6
+  this.beta  = Math.pow(10, -(6 + 1.8*(s-1))/20);              // floor -6 .. -22 dB
+};
+SpectralNR.prototype.fft = function(re, im, inv){
+  var n=this.N, rev=this.rev, cs=this.cos, sn=this.sin, i, j, t;
+  for(i=0;i<n;i++){ j=rev[i]; if(j>i){ t=re[i]; re[i]=re[j]; re[j]=t; t=im[i]; im[i]=im[j]; im[j]=t; } }
+  for(var size=2; size<=n; size<<=1){
+    var half=size>>1, step=n/size;
+    for(i=0;i<n;i+=size){
+      for(j=0;j<half;j++){
+        var k=j*step, wr=cs[k], wi=inv ? sn[k] : -sn[k];
+        var a=i+j, b=a+half;
+        var tr=re[b]*wr - im[b]*wi, ti=re[b]*wi + im[b]*wr;
+        re[b]=re[a]-tr; im[b]=im[a]-ti; re[a]+=tr; im[a]+=ti;
+      }
+    }
+  }
+  if(inv){ for(i=0;i<n;i++){ re[i]/=n; im[i]/=n; } }
+};
+SpectralNR.prototype.frame = function(){
+  var N=this.N, re=this.re, im=this.im, win=this.win, i, k;
+  // Frozen (radio transmitting / input digitally silent): emit the overlap-add
+  // tail already built and learn nothing. Updating on silence would drag the
+  // minimum-statistics noise floor to zero and leave noise reduction useless
+  // for ~1.5 s after every transmission; the notch would also lose its carrier
+  // history. The input frame is exact silence, so adding it would be a no-op.
+  if(this.freeze){
+    for(i=0;i<this.hop;i++){ this.q[this.qw]=this.ola[i]; this.qw=(this.qw+1)&4095; this.qn++; }
+    this.ola.copyWithin(0,this.hop); this.ola.fill(0,N-this.hop);
+    return;
+  }
+  for(i=0;i<N;i++){ re[i] = this.inHist[(this.inPos+i)%N]*win[i]; im[i]=0; }
+  this.fft(re, im, false);
+  var B=this.half+1, G = new Float64Array(B);
+  var a=0.85, add=0.98, alpha=this.alpha, beta=this.beta;
+  var first = (this.frames++ === 0);
+  for(k=0;k<B;k++){
+    var P = re[k]*re[k] + im[k]*im[k];
+    this.S[k] = first ? P : a*this.S[k] + (1-a)*P;
+    if(this.S[k] < this.subMin[k]) this.subMin[k] = this.S[k];
+    var m = this.subMin[k];
+    for(var u=0;u<this.U;u++) if(this.ring[u][k] < m) m = this.ring[u][k];
+    var Nk = Math.max(m*this.bias, 1e-20); this.Nest[k] = Nk;
+    var post = P/Nk;
+    var xi = add*(this.Gprev[k]*this.Gprev[k]*this.Pprev[k])/Nk + (1-add)*Math.max(post-1, 0);
+    var g = Math.sqrt(xi/(xi+alpha));
+    if(g < beta) g = beta;
+    G[k] = g; this.Gprev[k] = g; this.Pprev[k] = P;
+  }
+  if(++this.subCount >= this.V){
+    this.subCount = 0;
+    this.ring[this.ringPos].set(this.subMin); this.ringPos = (this.ringPos+1) % this.U;
+    this.subMin.set(this.S);
+  }
+  if(!this.enabled && !this.forcedGains) G.fill(1);
+
+  // ── Spectral auto-notch ──
+  // A bin is treated as a carrier when it is a local spectral peak, sits
+  // >=8 dB above the average of the bins 4-12 away either side, and its
+  // MINIMUM power over the last ~0.2 s stays above a quarter of its average.
+  // A carrier never goes away, so its minimum stays high whatever voice lands
+  // on top of it; noise and voice both regularly fall to near zero in any one
+  // bin (noise by its statistics, voice through syllable gaps and gliding
+  // pitch). An earlier variance-based test measured badly: voice interfering
+  // with a carrier in the same bin made the carrier's power fluctuate, the
+  // test failed intermittently, and the notch flickered, averaging only -8 dB.
+  // Engages after ~0.2 s of evidence and releases ~0.65 s after it stops.
+  var m1=this.m1, tc=this.tcnt, nf=this.nf, W=this.W, ph=this.phist, hp=this.hpos;
+  for(k=0;k<B;k++){ var Pk=this.Pprev[k]; m1[k]=0.97*m1[k]+0.03*Pk; ph[hp*B+k]=Pk; }
+  this.hpos=(hp+1)%W;
+  var target = new Float64Array(B).fill(1), found=[];
+  if(this.notchOn){
+    // Evidence is counted on EVERY bin, not only the loudest. A carrier that
+    // falls between two bins (as most do) makes the loudest bin flip back and
+    // forth as voice comes and goes; when only the local maximum counted, each
+    // bin earned half the evidence and the notch never held.
+    for(k=this.kLo;k<=this.kHi;k++){
+      var c = m1[k], tonal = false;
+      if(c>0){
+        var c3 = m1[k-1]+c+m1[k+1];               // a carrier's energy spans ~3 bins
+        var ref=0; for(var d=4; d<=12; d++) ref += m1[k-d] + m1[k+d];
+        if(c3 > 2.5*ref/6){                       // >=4 dB over a 3-bin neighbourhood equivalent
+          var mn=Infinity; for(var j=0;j<W;j++){ var hv=ph[j*B+k]; if(hv<mn) mn=hv; }
+          tonal = mn > 0.25*c;                    // the real discriminator
+        }
+      }
+      tc[k] = tonal ? Math.min(tc[k]+1, 160) : (tc[k]>0 ? tc[k]-1 : 0);
+    }
+    for(k=this.kLo;k<=this.kHi;k++){
+      if(tc[k] >= 38 && m1[k]>=m1[k-1] && m1[k]>=m1[k+1]){
+        found.push(k);
+        for(var o=-1;o<=1;o++) target[k+o]=Math.min(target[k+o],0.02);
+        target[k-2]=Math.min(target[k-2],0.2); target[k+2]=Math.min(target[k+2],0.2);
+      }
+    }
+  }
+  for(k=0;k<B;k++){ nf[k] += (target[k]-nf[k])*0.2; G[k] *= nf[k]; }
+  this.notches = found;
+
+  if(this.forcedGains){ G = this.forcedGains.shift() || G; }
+  if(this.onGains) this.onGains(G);
+  for(k=0;k<B;k++){
+    re[k]*=G[k]; im[k]*=G[k];
+    if(k>0 && k<this.half){ re[N-k]*=G[k]; im[N-k]*=G[k]; }
+  }
+  this.fft(re, im, true);
+  var ola=this.ola, sc=this.olaScale;
+  for(i=0;i<N;i++) ola[i] += re[i]*win[i]*sc;
+  for(i=0;i<this.hop;i++){
+    this.q[this.qw] = ola[i]; this.qw = (this.qw+1) & 4095; this.qn++;
+  }
+  ola.copyWithin(0, this.hop); ola.fill(0, N-this.hop);
+};
+SpectralNR.prototype.push = function(x){
+  this.inHist[this.inPos] = x; this.inPos = (this.inPos+1) % this.N;
+  if(++this.cnt === this.hop){ this.cnt = 0; this.frame(); }
+  if(this.qn > 0){ var y=this.q[this.qr]; this.qr=(this.qr+1)&4095; this.qn--; return y; }
+  return 0;
+};
+
+// ── IQ front end (QMX IQ mode, or any SDR with I/Q on a stereo sound card) ──
+// Plain JS, no Web Audio dependency and no template strings, so the same
+// source runs in the offline test harness and embedded verbatim in the
+// AudioWorklet. Takes stereo I/Q at the audio rate and returns ordinary mono
+// receive audio at the same rate, which then goes through the existing
+// CW / voice chain unchanged.
+//
+//  48 kHz  I/Q ─ DC block ─ IQ balance ─ noise blanker ─ mix to baseband
+//          ─ decimate x4 ─┐
+//  12 kHz                 └ channel filter ─ demodulate (SSB / CW / AM / sync AM)
+//          ─ interpolate x4 ─ mono audio at 48 kHz
+//
+// The noise blanker sits BEFORE any narrow filtering on purpose: an impulse
+// is a few samples long at 48 kHz and easy to cut out, but once it has been
+// through a 2.4 kHz filter it is smeared into a ringing burst the blanker can
+// no longer isolate. That is the main reason IQ helps against impulse noise.
+
+function kaiserI0(x){
+  var s = 1, t = 1;
+  for(var k = 1; k < 60; k++){ var u = x/(2*k); t *= u*u; s += t; if(t < 1e-14*s) break; }
+  return s;
+}
+// Kaiser-windowed sinc low-pass, normalised to unity gain at DC.
+function designLowpass(ntaps, fc, fs, beta){
+  var h = new Float64Array(ntaps), M = ntaps-1, sum = 0, i0b = kaiserI0(beta);
+  for(var i = 0; i < ntaps; i++){
+    var n = i - M/2;
+    var x = n === 0 ? 2*fc/fs : Math.sin(2*Math.PI*fc*n/fs)/(Math.PI*n);
+    var r = 2*i/M - 1;
+    h[i] = x * kaiserI0(beta*Math.sqrt(Math.max(0, 1-r*r)))/i0b;
+    sum += h[i];
+  }
+  for(i = 0; i < ntaps; i++) h[i] /= sum;
+  return h;
+}
+// Odd-length FIR Hilbert transformer (Blackman window). Only odd taps are non-zero.
+function designHilbert(ntaps){
+  var h = new Float64Array(ntaps), M = ntaps-1;
+  for(var i = 0; i < ntaps; i++){
+    var n = i - M/2;
+    if(n % 2 === 0) continue;
+    var w = 0.42 - 0.5*Math.cos(2*Math.PI*i/M) + 0.08*Math.cos(4*Math.PI*i/M);
+    h[i] = 2/(Math.PI*n) * w;
+  }
+  return h;
+}
+// FIR on a doubled circular buffer: write each sample twice so the dot
+// product never has to wrap.
+function FirLine(h){
+  this.h = h; this.L = h.length;
+  this.buf = new Float64Array(2*this.L); this.pos = 0;
+}
+FirLine.prototype.push = function(x){
+  this.buf[this.pos] = x; this.buf[this.pos+this.L] = x;
+  this.pos = (this.pos+1) % this.L;
+};
+// Newest sample is at pos-1; h[0] multiplies the newest.
+FirLine.prototype.out = function(){
+  var h = this.h, b = this.buf, L = this.L, s = 0, base = this.pos + L - 1;
+  for(var k = 0; k < L; k++) s += h[k]*b[base-k];
+  return s;
+};
+FirLine.prototype.setTaps = function(h){
+  if(h.length !== this.L){ this.L = h.length; this.buf = new Float64Array(2*this.L); this.pos = 0; }
+  this.h = h;
+};
+
+// Plain radix-2 complex FFT used for the spectrum display.
+function SpecFFT(N){
+  this.N = N;
+  this.cos = new Float64Array(N/2); this.sin = new Float64Array(N/2);
+  for(var k = 0; k < N/2; k++){ this.cos[k] = Math.cos(2*Math.PI*k/N); this.sin[k] = Math.sin(2*Math.PI*k/N); }
+  this.rev = new Uint32Array(N);
+  var bits = Math.round(Math.log(N)/Math.LN2);
+  for(var r = 0; r < N; r++){ var v = 0; for(var b = 0; b < bits; b++) if(r & (1<<b)) v |= 1<<(bits-1-b); this.rev[r] = v; }
+  // Blackman-Harris: -92 dB sidelobes, so a strong carrier does not smear a
+  // skirt across the whole panadapter.
+  this.win = new Float64Array(N); var ws = 0;
+  for(var i = 0; i < N; i++){
+    var t = 2*Math.PI*i/(N-1);
+    this.win[i] = 0.35875 - 0.48829*Math.cos(t) + 0.14128*Math.cos(2*t) - 0.01168*Math.cos(3*t);
+    ws += this.win[i];
+  }
+  this.wsum = ws;
+  this.re = new Float64Array(N); this.im = new Float64Array(N);
+}
+SpecFFT.prototype.run = function(){
+  var n = this.N, re = this.re, im = this.im, rev = this.rev, cs = this.cos, sn = this.sin, i, j, t;
+  for(i = 0; i < n; i++){ j = rev[i]; if(j > i){ t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for(var size = 2; size <= n; size <<= 1){
+    var half = size >> 1, step = n/size;
+    for(i = 0; i < n; i += size){
+      for(j = 0; j < half; j++){
+        var k = j*step, wr = cs[k], wi = -sn[k], a = i+j, b = a+half;
+        var tr = re[b]*wr - im[b]*wi, ti = re[b]*wi + im[b]*wr;
+        re[b] = re[a]-tr; im[b] = im[a]-ti; re[a] += tr; im[a] += ti;
+      }
+    }
+  }
+};
+// dB spectrum of the last N samples of a ring (complex if im given).
+// Complex input: bins are rotated so 0 Hz sits in the middle (index N/2).
+// Level is dBFS for a full-scale complex tone (0 dB) / real tone (-6 dB).
+SpecFFT.prototype.fromRing = function(ringRe, ringIm, pos, out){
+  var N = this.N, re = this.re, im = this.im, w = this.win, i;
+  for(i = 0; i < N; i++){
+    var idx = (pos+i) % N;
+    re[i] = ringRe[idx]*w[i]; im[i] = ringIm ? ringIm[idx]*w[i] : 0;
+  }
+  this.run();
+  var g = 1/(this.wsum*this.wsum);
+  if(ringIm){
+    for(i = 0; i < N; i++){
+      var s = (i + N/2) % N;
+      out[i] = 10*Math.log10((re[s]*re[s] + im[s]*im[s])*g + 1e-20);
+    }
+  } else {
+    for(i = 0; i < N/2; i++) out[i] = 10*Math.log10((re[i]*re[i] + im[i]*im[i])*g + 1e-20);
+  }
+};
+
+function IqFront(fs){
+  this.fs = fs; this.D = 4; this.fs2 = fs/4;
+  // One filter serves both decimation and interpolation: passes 0-5.2 kHz,
+  // is 70 dB down from 6.8 kHz, so nothing folds into the 12 kHz channel's
+  // usable +/-4.5 kHz and interpolation images above 7.5 kHz are removed.
+  this.decH = designLowpass(131, 6000, fs, 7.0);
+  this.decI = new FirLine(this.decH); this.decQ = new FirLine(this.decH);
+  this.ph = 0;
+  // interpolation polyphase: 4 branches of the same filter, gain x4
+  var P = Math.ceil(this.decH.length/4);
+  this.poly = [];
+  for(var m = 0; m < 4; m++){
+    var hp = new Float64Array(P);
+    for(var k = 0; k < P; k++){ var t = 4*k+m; hp[k] = t < this.decH.length ? 4*this.decH[t] : 0; }
+    this.poly.push(hp);
+  }
+  this.intLine = new FirLine(new Float64Array(P));
+  this.q4 = new Float64Array(4); this.q4pos = 0;
+
+  // channel filter at 12 kHz, 255 taps (~200 Hz transition, 70 dB)
+  this.chCut = 0;
+  this.chI = new FirLine(new Float64Array(255)); this.chQ = new FirLine(new Float64Array(255));
+  // Hilbert transformer for sync-AM sideband selection
+  this.hil = new FirLine(designHilbert(127));
+  this.reDelay = new Float64Array(64); this.rdPos = 0;   // matches the Hilbert's 63-sample delay
+
+  // state
+  this.dcI = 0; this.dcQ = 0;
+  this.t1 = 0; this.t2 = 1e-6; this.t3 = 1e-6;           // IQ balance estimates
+  this.nbAvg = 0; this.nbHang = 0; this.nbHits = 0; this.nbWarm = 4800;   // learn the noise level for 0.1 s first
+  this.NBD = 16;                                          // blanker look-ahead delay
+  this.nbRe = new Float64Array(this.NBD); this.nbIm = new Float64Array(this.NBD);
+  this.nbMark = new Uint8Array(this.NBD); this.nbPos = 0;
+  this.mixPh = 0; this.mixInc = 0;
+  this.bfoPh = 0; this.bfoInc = 0;
+  this.pllPh = 0; this.pllW = 0; this.pllLock = 0;
+  this.amDc = 0;
+
+  // spectrum capture ring (post blanker, before mixing)
+  this.SN = 4096;
+  this.ringRe = new Float32Array(this.SN); this.ringIm = new Float32Array(this.SN); this.ringPos = 0;
+
+  this.cfg = { demod:'usb', fOff:0, fc:1500, half:1200, amBw:4500, swap:false, bal:true, nbOn:false, nbThr:8 };
+  this.configure({});
+}
+
+IqFront.prototype.configure = function(o){
+  var c = this.cfg;
+  for(var k in o) if(Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) c[k] = o[k];
+  var d = c.demod, fs = this.fs, fs2 = this.fs2;
+  // Sideband sign: +1 = the wanted signal lies ABOVE fOff (USB, CW), -1 = below (LSB)
+  var s = d === 'lsb' ? -1 : 1;
+  var isAm = d === 'am' || d === 'sam' || d === 'samu' || d === 'saml';
+  var bfo = isAm ? 0 : s*c.fc;
+  // Where fOff points: SSB - the suppressed-carrier (dial) point, so the
+  // passband centre is fOff + s*fc; CW - the signal itself, heard at pitch fc;
+  // AM - the carrier. Mix that centre to 0 Hz.
+  var centre = d === 'cw' ? c.fOff : c.fOff + bfo;
+  this.mixInc = 2*Math.PI*centre/fs;
+  // ...then move it back up to its audio frequency after the channel filter
+  this.bfoInc = 2*Math.PI*bfo/fs2;
+  var cut = isAm ? Math.min(c.amBw, 4500) : Math.max(50, Math.min(c.half, 2250));
+  if(Math.abs(cut - this.chCut) > 0.5){
+    this.chCut = cut;
+    var h = designLowpass(255, cut, fs2, 7.0);
+    this.chI.setTaps(h); this.chQ.setTaps(h);
+  }
+  // PLL: 2nd order, ~20 Hz natural frequency, zeta 0.707
+  var wn = 2*Math.PI*20/fs2;
+  this.kp = 2*0.707*wn; this.ki = wn*wn;
+  this.isAm = isAm;
+};
+
+// Process n stereo samples; writes n mono audio samples into out.
+IqFront.prototype.process = function(I, Q, n, out){
+  var c = this.cfg, fs = this.fs;
+  var dcA = 1/2400;                           // ~3 Hz DC-block corner
+  var mu = 1/48000;                           // IQ-balance averaging, ~1 s
+  var thr2 = c.nbThr*c.nbThr;
+  var hang = Math.round(0.00025*fs);          // blank 0.25 ms after the last hit
+  for(var j = 0; j < n; j++){
+    var i = I ? I[j] : 0, q = Q ? Q[j] : 0;
+    if(c.swap){ var tq = i; i = q; q = tq; }
+    // DC block (QMX's LO leakage and ADC offset make a spike at 0 Hz)
+    this.dcI += dcA*(i - this.dcI); i -= this.dcI;
+    this.dcQ += dcA*(q - this.dcQ); q -= this.dcQ;
+    // Blind IQ gain/phase correction (Moseley & Slump): estimates from the
+    // signal's own statistics, no calibration tone needed. Removes the mirror
+    // images that an unbalanced I/Q pair puts on the opposite side of centre.
+    if(c.bal){
+      var sg = i > 0 ? 1 : (i < 0 ? -1 : 0);
+      this.t1 += mu*(-sg*q - this.t1);
+      this.t2 += mu*(Math.abs(i) - this.t2);
+      this.t3 += mu*(Math.abs(q) - this.t3);
+      if(this.t2 > 1e-9){
+        var c1 = this.t1/this.t2;
+        var c2sq = (this.t3*this.t3 - this.t1*this.t1)/(this.t2*this.t2);
+        if(c2sq > 0.25 && c2sq < 4) q = (q + c1*i)/Math.sqrt(c2sq);
+      }
+    }
+    // Noise blanker with look-ahead: output is delayed NBD samples so the
+    // leading edge of a pulse (which starts before it crosses the threshold)
+    // can be blanked too.
+    var p = this.nbPos;
+    var oRe = this.nbRe[p], oIm = this.nbIm[p], oMk = this.nbMark[p];
+    this.nbRe[p] = i; this.nbIm[p] = q; this.nbMark[p] = 0;
+    this.nbPos = (p+1) % this.NBD;
+    var m2 = i*i + q*q;
+    if(this.nbWarm > 0) this.nbWarm--;
+    if(c.nbOn && this.nbWarm === 0 && m2 > thr2*this.nbAvg){
+      if(this.nbHang === 0) this.nbHits++;
+      this.nbHang = hang;
+      for(var b = 1; b <= 4; b++) this.nbMark[(p - b + this.NBD) % this.NBD] = 1;   // 4 samples of pre-blank
+      this.nbMark[p] = 1;
+    } else {
+      this.nbAvg += 0.0005*(m2 - this.nbAvg);   // average only from clean samples
+      if(this.nbHang > 0){ this.nbHang--; this.nbMark[p] = 1; }
+    }
+    if(!c.nbOn){ oMk = 0; }
+    var zr = oMk ? 0 : oRe, zi = oMk ? 0 : oIm;
+    // spectrum ring
+    this.ringRe[this.ringPos] = zr; this.ringIm[this.ringPos] = zi;
+    this.ringPos = (this.ringPos+1) % this.SN;
+    // mix to baseband: z * e^{-j mixPh}
+    var cm = Math.cos(this.mixPh), sm = Math.sin(this.mixPh);
+    this.mixPh += this.mixInc;
+    if(this.mixPh > Math.PI) this.mixPh -= 2*Math.PI; else if(this.mixPh < -Math.PI) this.mixPh += 2*Math.PI;
+    this.decI.push(zr*cm + zi*sm);
+    this.decQ.push(zi*cm - zr*sm);
+
+    out[j] = this.q4[this.q4pos++];
+    if(++this.ph === 4){
+      this.ph = 0;
+      var a = this.demod(this.decI.out(), this.decQ.out());
+      this.intLine.push(a);
+      for(var mm = 0; mm < 4; mm++){
+        this.intLine.h = this.poly[mm];
+        this.q4[mm] = this.intLine.out();
+      }
+      this.q4pos = 0;
+    }
+  }
+};
+
+// One 12 kHz sample in, one real audio sample out.
+IqFront.prototype.demod = function(xr, xi){
+  this.chI.push(xr); this.chQ.push(xi);
+  var yr = this.chI.out(), yi = this.chQ.out();
+  var d = this.cfg.demod;
+  if(!this.isAm){
+    // SSB / CW: shift the passband back up to its audio frequencies, take the real part
+    var cb = Math.cos(this.bfoPh), sb = Math.sin(this.bfoPh);
+    this.bfoPh += this.bfoInc;
+    if(this.bfoPh > Math.PI) this.bfoPh -= 2*Math.PI; else if(this.bfoPh < -Math.PI) this.bfoPh += 2*Math.PI;
+    return yr*cb - yi*sb;
+  }
+  if(d === 'am'){
+    // envelope; the carrier's DC is removed later by the voice high-pass
+    return Math.sqrt(yr*yr + yi*yi);
+  }
+  // Synchronous AM: a PLL locks onto the carrier and the signal is rotated
+  // so the carrier sits on the real axis. Unlike an envelope detector this
+  // does not distort when selective fading takes the carrier down, and it
+  // allows listening to one sideband only to dodge adjacent-channel QRM.
+  var cp = Math.cos(this.pllPh), sp = Math.sin(this.pllPh);
+  var wr = yr*cp + yi*sp, wi = yi*cp - yr*sp;
+  var err = Math.atan2(wi, wr);
+  this.pllW += this.ki*err;
+  var wmax = 2*Math.PI*400/this.fs2;          // +/-400 Hz pull range
+  if(this.pllW > wmax) this.pllW = wmax; else if(this.pllW < -wmax) this.pllW = -wmax;
+  this.pllPh += this.pllW + this.kp*err;
+  if(this.pllPh > Math.PI) this.pllPh -= 2*Math.PI; else if(this.pllPh < -Math.PI) this.pllPh += 2*Math.PI;
+  this.pllLock += 0.002*(Math.cos(err) - this.pllLock);
+  if(d === 'sam') return wr;
+  // one sideband: upper = Re - H{Im}, lower = Re + H{Im}
+  this.hil.push(wi);
+  var h = this.hil.out();
+  var rd = this.reDelay[this.rdPos]; this.reDelay[this.rdPos] = wr; this.rdPos = (this.rdPos+1) % 63;
+  return d === 'samu' ? rd - h : rd + h;
+};
+
+IqFront.prototype.status = function(){
+  return {
+    pllLock: this.pllLock, pllHz: this.pllW*this.fs2/(2*Math.PI),
+    balGain: this.t2 > 1e-9 ? Math.sqrt(Math.max(0, (this.t3*this.t3 - this.t1*this.t1)))/this.t2 : 1,
+    balPhaseDeg: this.t3 > 1e-9 ? Math.asin(Math.max(-1, Math.min(1, -this.t1/this.t3))) * 180/Math.PI : 0,
+    nbHits: this.nbHits
+  };
+};
+
+// ── Morse decoder and "real morse" gate ───────────────────────────────
+// Plain JS, no template strings: runs in the offline tests and embedded
+// verbatim in the AudioWorklet. Fed the detector's key edges; decodes them
+// with a lookup table and decides whether what is being keyed is actually
+// morse. Until it is, the PC stays quiet: band noise, clicks and bursts key
+// the detector at random, and random keying almost never spells three valid,
+// well-timed characters in a row.
+
+// New line without a backslash: this source sits inside a template literal
+// in the page, where '\\n' would turn into a real line break and break it.
+var NL = String.fromCharCode(10);
+
+var MORSE_TABLE = {
+  '.-':'A','-...':'B','-.-.':'C','-..':'D','.':'E','..-.':'F','--.':'G','....':'H','..':'I',
+  '.---':'J','-.-':'K','.-..':'L','--':'M','-.':'N','---':'O','.--.':'P','--.-':'Q','.-.':'R',
+  '...':'S','-':'T','..-':'U','...-':'V','.--':'W','-..-':'X','-.--':'Y','--..':'Z',
+  '-----':'0','.----':'1','..---':'2','...--':'3','....-':'4','.....':'5','-....':'6',
+  '--...':'7','---..':'8','----.':'9',
+  '.-.-.-':'.','--..--':',','..--..':'?','-..-.':'/','-...-':'=','.-.-.':'+','-....-':'-',
+  '.--.-.':'@','---...':':','.----.':"'",'-.--.':'(','-.--.-':')','..--.-':'_','.-..-.':'"',
+  '...-.-':'<SK>','.-...':'<AS>','-.-.-':'<KA>','...-.':'<SN>','........':'<HH>'
+};
+
+function MorseDecoder(){
+  this.dit = 0;               // seconds; 0 = not yet known
+  this.els = [];              // marks of the character being received
+  this.markStart = -1; this.lastUp = -1;
+  this.key = false;
+  this.out = '';              // text decoded since the page last collected it
+  this.gateOpen = false; this.lastGood = -1e9; this.badRun = 0;
+  this.wordDone = true;
+  this.word = [];             // characters of the current word, gate open
+  this.wordShown = false;
+  this.tl = [];               // gate shut: recent marks as {d, gap, t} (gap = silence before the mark)
+  this.tlDirty = false; this.evalAt = 0;
+  this.spread = 0;            // envelope spread over the last 2 s in dB, set by the detector
+  this.quiet = 0;             // quiet (30th percentile) envelope level of the last 2 s, set by the detector
+  this.lowSince = -1;
+  // gate thresholds (dB): set per detector by the worklet
+  this.dbMin = 6; this.dbOpen = 8; this.spOpen = 14; this.spGood = 12; this.spHold = 12;
+  this.badMax = 3; this.goodWait = 4;
+  this.contrast = 99; this.ctOpen = 0; this.ctHold = 0; this.ctLowSince = -1; this.nOpen = 3;   // envelope spread, when 'spread' holds another measure
+}
+MorseDecoder.prototype.setDit = function(d){ this.dit = Math.max(0.018, Math.min(0.16, d)); };
+
+MorseDecoder.prototype.edge = function(down, t, lvl){
+  if(down === this.key) return;
+  this.key = down;
+  if(down){ this.markStart = t; return; }
+  if(this.markStart < 0) return;
+  var d = t - this.markStart;
+  // Mark strength: its mean envelope against the quiet level of the last 2 s.
+  // Measured: marks keyed by noise reach at most ~10 dB (95% under 6.6 dB);
+  // real morse marks sit 11-26 dB up even at -3 dB SNR. A mark under 6 dB is
+  // ignored as noise, as if the key had stayed up, so a noise blip between two
+  // elements cannot turn one letter into another.
+  var db = (lvl > 0 && this.quiet > 0) ? 20*Math.log10(lvl/this.quiet) : 0;
+  if(db < this.dbMin) return;
+  if(!this.gateOpen){
+    var gap = this.lastUp >= 0 ? this.markStart - this.lastUp : 99;
+    this.tl.push({ d:d, gap:gap, t:t, db:db }); if(this.tl.length > 30) this.tl.shift();
+    this.tlDirty = true;
+    this.lastUp = t;
+    return;
+  }
+  this.els.push(d);
+  this.lastUp = t;
+  {
+    // Gate open: follow the sender, but only from marks that fit the morse
+    // timing already established, so a burst of noise cannot drag it off.
+    var r = d/this.dit;
+    if(r >= 0.5 && r <= 1.7) this.setDit(this.dit + 0.15*(d - this.dit));
+    else if(r >= 2.1 && r <= 4.8) this.setDit(this.dit + 0.15*(d/3 - this.dit));
+  }
+};
+
+// Gate shut: try every plausible speed. For each, split the recent marks into
+// characters (a silence over 2.2 dits ends a character, over 5 a word),
+// decode the last three complete characters, and accept the speed if all
+// three are valid morse with at least 6 elements between them. Among the
+// speeds that pass, the one whose marks sit closest to exact 1:3 timing wins.
+// Speed and character boundaries are judged together, so marks from noise
+// bursts in between cannot throw the estimate off the way a running average did.
+MorseDecoder.prototype.search = function(now){
+  var tl = this.tl, n = tl.length; if(n < 4) return null;
+  var cands = [], i, j;
+  for(i=0;i<n;i++){ cands.push(tl[i].d); cands.push(tl[i].d/3); }
+  var best = null;
+  for(var c=0;c<cands.length;c++){
+    var D = cands[c]; if(D < 0.018 || D > 0.16) continue;
+    // split into characters, newest last; a char is complete when the silence after it is > 2.2 D
+    var chars = [], cur = null;
+    for(i=0;i<n;i++){
+      var g = tl[i].gap;
+      if(!cur || g > 2.2*D){ cur = { durs:[], word: g > 5*D, t: tl[i].t, gapsOk: true, weak: false }; chars.push(cur); }
+      else if(g < 0.4*D) cur.gapsOk = false;          // element space far too short for this speed
+      cur.durs.push(tl[i].d);
+      if(tl[i].db < this.dbOpen) cur.weak = true;
+    }
+    if(now - this.lastUp <= 2.2*D) chars.pop();        // last one still in progress
+    var K = this.nOpen;
+    if(chars.length < K) continue;
+    var last3 = chars.slice(chars.length-K), els = 0, ok = true, err = 0;
+    if(last3[K-1].t - last3[0].t > 2*K) ok = false;      // all within 6 s (three) or 8 s (four)
+    for(j=0;j<K && ok;j++){
+      if(!last3[j].gapsOk){ ok = false; break; }
+      var pat = '';
+      if(last3[j].weak){ ok = false; break; }           // every opening mark must be strong (8 dB+)
+      for(var k=0;k<last3[j].durs.length;k++){
+        var r = last3[j].durs[k]/D;
+        if(r >= 0.5 && r <= 1.7){ pat += '.'; err += Math.abs(r-1); }
+        else if(r >= 2.1 && r <= 4.8){ pat += '-'; err += Math.abs(r/3-1); }
+        else { ok = false; break; }
+      }
+      if(!ok || !MORSE_TABLE[pat]) { ok = false; break; }
+      els += last3[j].durs.length;
+    }
+    if(!ok || els < 2*K) continue;
+    err /= els;
+    // both dits and dahs must appear: runs of alike marks (noise keying at a
+    // steady rate) otherwise read as O, T, M or S, I, H, E
+    var pats = ''; for(j=0;j<K;j++) for(k=0;k<last3[j].durs.length;k++) pats += (last3[j].durs[k]/D < 1.9 ? '.' : '-');
+    if(pats.indexOf('.') < 0 || pats.indexOf('-') < 0) continue;
+    if(!best || err < best.err) best = { D:D, err:err, chars:last3 };
+  }
+  return best;
+};
+MorseDecoder.prototype.openWith = function(h, now){
+  this.setDit(h.D);
+  this.gateOpen = true; this.lastGood = now; this.badRun = 0; this.ctLowSince = -1;
+  for(var i=0;i<h.chars.length;i++){
+    if(i>0 && h.chars[i].word) this.endWord();
+    this.emit(this.decodeChar(h.chars[i].durs));
+  }
+  // marks after the last complete character belong to the one in progress
+  // (a character's t is the end time of its first mark)
+  var lastT = h.chars[h.chars.length-1].t, tail = [], k;
+  var nLast = h.chars[h.chars.length-1].durs.length, startLast = -1;
+  for(k=0;k<this.tl.length;k++) if(this.tl[k].t === lastT){ startLast = k; break; }
+  if(startLast >= 0) for(k=startLast+nLast;k<this.tl.length;k++) tail.push(this.tl[k].d);
+  this.els = tail;
+  this.wordDone = !tail.length;
+  this.tl = []; this.tlDirty = false;
+};
+
+MorseDecoder.prototype.decodeChar = function(durs){
+  var dit = this.dit, pat = '', ok = !!dit;
+  for(var i=0;i<durs.length;i++){
+    var r = dit ? durs[i]/dit : 1;
+    // a mark must look like a dit (~1) or a dah (~3)
+    // lenient (weak-signal detector): best guess, dit below 2 dits, dah from 2 to 6
+    if(this.lenient ? (r >= 0.3 && r < 2) : (r >= 0.5 && r <= 1.7)) pat += '.';
+    else if(this.lenient ? (r >= 2 && r <= 6) : (r >= 2.1 && r <= 4.8)) pat += '-';
+    else { pat += '?'; ok = false; }
+  }
+  var ch = MORSE_TABLE[pat];
+  if(!ch) ok = false;
+  return { ch: ok ? ch : '*', ok: ok, n: durs.length };
+};
+
+// Gate open: characters are shown as they arrive, except that a word which
+// is just one single mark (E, T, or * for a burst too long for morse) is held
+// back and dropped if nothing follows — that is what an isolated noise hit decodes as.
+MorseDecoder.prototype.emit = function(c){
+  this.word.push(c);
+  if(!this.wordShown){
+    if(this.word.length === 1 && c.n === 1) return;           // hold a lone E/T (or a lone burst, *)
+    for(var i=0;i<this.word.length;i++) this.out += this.word[i].ch;
+    this.wordShown = true;
+  } else this.out += c.ch;
+};
+MorseDecoder.prototype.endWord = function(){
+  if(this.wordShown) this.out += ' ';
+  this.word = []; this.wordShown = false;
+};
+
+MorseDecoder.prototype.finishChar = function(t){
+  var durs = this.els; this.els = [];
+  var c = this.decodeChar(durs);
+  // only characters of two or more elements prove that morse is still being sent
+  if(c.ok && c.n >= 2 && this.spread >= this.spGood) this.lastGood = t;
+  if(c.ok) this.badRun = 0; else this.badRun++;
+  this.emit(c);
+  if(this.badRun >= this.badMax) this.close();
+  this.wordDone = false;
+};
+MorseDecoder.prototype.close = function(){
+  this.lowSince = -1;
+  if(this.wordShown) this.out += ' ';
+  this.word = []; this.wordShown = false;
+  this.gateOpen = false; this.badRun = 0;
+  this.tl = []; this.els = [];
+  if(this.out && this.out.charAt(this.out.length-1) !== NL) this.out += NL;
+};
+// Called every block; ends characters and words on silence and shuts the
+// gate when the morse stops.
+MorseDecoder.prototype.tick = function(t){
+  if(!this.gateOpen){
+    // search when a mark has just ended, and again as the silence after it
+    // grows (a character only counts as complete once that silence is long)
+    if(!this.key && this.tl.length >= 4 && (this.tlDirty || t - this.evalAt > 0.02)){
+      this.tlDirty = false; this.evalAt = t;
+      // Also required: a two-level envelope. Over 2 s, the loud end of the
+      // detector's envelope (90th percentile) must stand 14 dB above the quiet
+      // end (30th). Measured: noise alone 7-10 dB (11 with clicks); keyed morse
+      // 18-28 dB from -3 to +10 dB SNR, at 12-40 wpm. Without this, noise keyed
+      // the detector ~6 times a second and spelled 'valid' letters about twice
+      // a minute.
+      if(t - this.lastUp < 1.2 && this.spread >= this.spOpen && this.contrast >= this.ctOpen){ var h = this.search(t); if(h) this.openWith(h, t); }
+    }
+    return;
+  }
+  if(this.key || !this.dit) return;
+  var gap = t - this.lastUp;
+  if(this.els.length && gap > 2.2*this.dit) this.finishChar(t);
+  if(!this.wordDone && !this.els.length && gap > 5*this.dit){
+    this.wordDone = true;
+    this.endWord();
+  }
+  if(this.gateOpen && t - this.lastGood > this.goodWait) this.close();
+  // noise has taken over: the envelope has not looked two-level for 1.5 s
+  if(this.gateOpen){
+    if(this.spread < this.spHold){ if(this.lowSince < 0) this.lowSince = t; else if(t - this.lowSince > 1.5) this.close(); }
+    else this.lowSince = -1;
+  }
+  // and when the envelope has stopped looking keyed (a steady carrier)
+  if(this.gateOpen){
+    if(this.contrast < this.ctHold){ if(this.ctLowSince < 0) this.ctLowSince = t; else if(t - this.ctLowSince > 2) this.close(); }
+    else this.ctLowSince = -1;
+  }
+};
+MorseDecoder.prototype.take = function(){ var o = this.out; this.out = ''; return o; };
+MorseDecoder.prototype.wpm = function(){ return this.dit ? Math.round(1.2/this.dit) : 0; };
+
+// ── Weak-signal CW detector ───────────────────────────────────────────
+// Plain JS, no template strings or backslashes: embedded verbatim in the
+// AudioWorklet and loaded as-is by the offline tests.
+//
+// The input is mixed down to complex baseband at the CW pitch and decimated
+// to about 1 kHz. There:
+//  - AFC: a 1 Hz resolution spectrum, averaged over about a second, finds
+//    the tone within +/-25 Hz of the pitch and the detector centres on it.
+//    How far the tone's peak stands above the noise beside it also tells the
+//    morse gate that a real signal is present.
+//  - A 4th-order low-pass (30-60 Hz) keeps strong neighbours out, then the
+//    tone is summed coherently over one dit and its power averaged over
+//    0.4 dit more: the narrowest measurement that still keeps the elements
+//    apart. A fixed filter has to suit the fastest morse, so on slower morse
+//    it lets in far more noise than needed.
+//  - Noise is measured beside the signal (15-60 Hz either side, in the AFC
+//    spectrum), so the signal's own keying cannot inflate it.
+//  - Key down needs the power to stand 3 dB clear of the noise and, on
+//    stronger signals, a quarter of the way up to the mark level, for at
+//    least a fifth of a dit. Mark lengths and speed are then corrected for
+//    the threshold's bias (see ditEst below).
+// Tuned and verified offline on simulated morse (speeds 12-36 wpm, SNR, fading,
+// drift, clicks, QRM, a steady carrier, a narrow rig filter, noise alone).
+function WeakCw(fs){
+  this.fs = fs;
+  this.D = Math.max(1, Math.round(fs/1000));      // decimation to ~1 kHz
+  this.fsb = fs/this.D;
+  var D = this.D, i;
+  this.cicW = new Float64Array(2*D);             // triangular (CIC-2) anti-alias weights
+  for(i=0;i<2*D;i++) this.cicW[i] = (i < D ? i+1 : 2*D-i)/(D*D);
+  this.rRe = new Float64Array(2*D); this.rIm = new Float64Array(2*D); this.rPos = 0; this.cnt = 0;
+  this.loC = 1; this.loS = 0; this.loCr = 1; this.loSr = 0;
+  this.pitch = 0; this.setPitch(700);
+  // AFC
+  this.fo = 0; this.afcConf = 0; this.afcOn = true;
+  this.AN = 1024; this.aRe = new Float64Array(this.AN); this.aIm = new Float64Array(this.AN); this.aPos = 0; this.aCnt = 0;
+  this.aPs = new Float64Array(this.AN); this.aHave = 0;
+  this.aWin = new Float64Array(this.AN);
+  for(i=0;i<this.AN;i++) this.aWin[i] = 0.5-0.5*Math.cos(2*Math.PI*i/this.AN);
+  this.fRe = new Float64Array(this.AN); this.fIm = new Float64Array(this.AN);
+  this.offs = [0];
+  this.NC = this.offs.length;
+  this.RMAX = 256;
+  this.ch = [];
+  for(i=0;i<this.NC;i++) this.ch.push({ c:1, s:0, re:new Float64Array(this.RMAX), im:new Float64Array(this.RMAX), sRe:0, sIm:0, nq:0 });
+  this.cPos = 0; this.cFill = 0; this.recalc = 0;
+  // 4th-order Butterworth low-pass on the centred baseband (two biquads, on I
+  // and Q): keeps a strong neighbour 70+ Hz away out of the detector. The
+  // window alone has sidelobes only 20-30 dB down there.
+  this.lpF = 0; this.lpB = [0,0,0,0,0,0,0,0,0,0]; this.lpS = new Float64Array(16);
+  // smoothing of the signal channel's power
+  this.sq = new Float64Array(this.RMAX); this.sqSum = 0;
+  this.kc = 1.0; this.ks = 0.4;                  // coherent / smoothing window, in dits
+  this.dit = 0.048; this.Lc = 0; this.Ls = 0; this.setDit(0.048);
+  // low-percentile ring: the envelope's quiet end over 4 s (every 4th sample), a floor for the noise
+  this.pN = Math.round(4*this.fsb/4); this.pRing = new Float64Array(this.pN); this.pPos = 0; this.pFill = 0; this.pSort = new Float64Array(this.pN); this.pCnt = 0;
+  this.c10 = 0.16;                               // p10/mean of the envelope power on noise alone (calibrated)
+  this.sideN = 0; this.farN = 0; this.kSide = 2.65; this.kSideMin = 2.95;
+  this.noise = 0; this.noiseQ = 0; this.mark = 0;                 // power, detector units
+  this.Con = 2.0; this.Coff = 1.45; this.Fon = 0.28; this.Foff = 0.20;   // power ratios
+  this.raw = false; this.key = false; this.run = 0;
+  this.q = 0; this.env = 0; this.thr = 0;
+  this.n = 0;                                    // baseband samples processed
+  this.markAcc = 0; this.markN = 0; this.markPk = 0;
+  this.edges = [];                               // key changes since last collected: {down, n}
+  // Own speed estimate, from a mark plus the element space after it: that sum
+  // is 2 dits (dit) or 4 dits (dah) however the threshold sits, because
+  // whatever it adds to the mark it takes from the space. The same pairs give
+  // the mark stretch (bias), which is taken off the edge times given out, so
+  // the decoder sees true lengths.
+  this.ditEst = 0; this.bias = 0; this.lastDown = -1; this.lastUp = -1; this.lastMark = 0;
+}
+WeakCw.prototype.setPitch = function(f){
+  if(f === this.pitch) return;
+  var d = f - this.pitch, first = !this.pitch;
+  this.pitch = f;
+  var w = 2*Math.PI*f/this.fs; this.loCr = Math.cos(w); this.loSr = Math.sin(w);
+  if(first) return;
+  // Same signal, new pitch: it now sits d Hz lower in baseband. Follow it if
+  // it stays in AFC range; otherwise the user has moved to another signal.
+  var nf = this.fo - d;
+  if(Math.abs(nf) <= 25) this.fo = nf; else this.fo = 0;
+  this.aHave = 0;
+};
+WeakCw.prototype.setDit = function(d){
+  d = Math.max(0.02, Math.min(0.15, d));
+  var Lc = Math.max(8, Math.min(this.RMAX-1, Math.round(this.kc*d*this.fsb)));
+  var Ls = Math.max(4, Math.min(this.RMAX-1, Math.round(this.ks*d*this.fsb)));
+  this.dit = d;
+  var fc = Math.max(30, Math.min(60, 1.5/d));
+  if(Math.abs(fc - this.lpF) > 0.5) this.designLp(fc);
+  if(Lc !== this.Lc || Ls !== this.Ls){ this.Lc = Lc; this.Ls = Ls; this.recalc = 0; }
+};
+WeakCw.prototype.designLp = function(fc){
+  this.lpF = fc;
+  var Qs = [0.54119610, 1.30656296], w0 = 2*Math.PI*fc/this.fsb, c = Math.cos(w0), sn = Math.sin(w0);
+  for(var k=0;k<2;k++){
+    var al = sn/(2*Qs[k]), a0 = 1 + al;
+    this.lpB[5*k] = (1-c)/2/a0; this.lpB[5*k+1] = (1-c)/a0; this.lpB[5*k+2] = (1-c)/2/a0;
+    this.lpB[5*k+3] = -2*c/a0; this.lpB[5*k+4] = (1-al)/a0;
+  }
+};
+// one sample through the low-pass; st = offset of this rail's state (0 = I, 8 = Q)
+WeakCw.prototype.lp = function(x, st){
+  var B = this.lpB, S = this.lpS, y = x;
+  for(var k=0;k<2;k++){
+    var o = st + 4*k, b = 5*k;
+    var out = B[b]*y + B[b+1]*S[o] + B[b+2]*S[o+1] - B[b+3]*S[o+2] - B[b+4]*S[o+3];
+    S[o+1] = S[o]; S[o] = y; S[o+3] = S[o+2]; S[o+2] = out; y = out;
+  }
+  return y;
+};
+// in-place radix-2 complex FFT, n = AN
+WeakCw.prototype.fft = function(re, im){
+  var n = re.length, i, j = 0, k, m, t;
+  for(i=0;i<n-1;i++){
+    if(i<j){ t=re[i];re[i]=re[j];re[j]=t; t=im[i];im[i]=im[j];im[j]=t; }
+    k = n>>1; while(k<=j){ j-=k; k>>=1; } j+=k;
+  }
+  for(m=1;m<n;m<<=1){
+    var ang = -Math.PI/m, wr = Math.cos(ang), wi = Math.sin(ang);
+    for(i=0;i<n;i+=2*m){
+      var cr = 1, ci = 0;
+      for(j=0;j<m;j++){
+        var a = i+j, b = a+m;
+        var tr = re[b]*cr - im[b]*ci, ti = re[b]*ci + im[b]*cr;
+        re[b] = re[a]-tr; im[b] = im[a]-ti; re[a] += tr; im[a] += ti;
+        t = cr*wr - ci*wi; ci = cr*wi + ci*wr; cr = t;
+      }
+    }
+  }
+};
+WeakCw.prototype.afc = function(){
+  var N = this.AN, i, k;
+  for(i=0;i<N;i++){ var j = (this.aPos+i)%N; this.fRe[i] = this.aRe[j]*this.aWin[i]; this.fIm[i] = this.aIm[j]*this.aWin[i]; }
+  this.fft(this.fRe, this.fIm);
+  var a = this.aHave ? 0.2 : 1;
+  for(k=0;k<N;k++){ var p = this.fRe[k]*this.fRe[k] + this.fIm[k]*this.fIm[k]; this.aPs[k] += a*(p - this.aPs[k]); }
+  this.aHave++;
+  if(this.aHave < 3) return;
+  var bin = this.fsb/N, R = Math.round(25/bin), ps = this.aPs;
+  var idx = function(k){ return (k+N)%N; };
+  // Noise beside the signal: median of the averaged spectrum 15-60 Hz from
+  // the tone, each side separately. The detector takes the LOWER side: a
+  // strong neighbour on one side must not raise its threshold. The gate's
+  // confidence uses the HIGHER side, so that if the rig's own CW filter (the
+  // QMX has 300 Hz ones) cuts one side down, noise cannot look like a signal.
+  var c0 = Math.round(this.fo/bin), lo = [], hi = [];
+  for(k=Math.round(15/bin); k<=Math.round(60/bin); k++){ hi.push(ps[idx(c0+k)]); lo.push(ps[idx(c0-k)]); }
+  lo.sort(function(x,y){return x-y;}); hi.sort(function(x,y){return x-y;});
+  var mLo = lo[lo.length>>1], mHi = hi[hi.length>>1];
+  var med = Math.max(mLo, mHi) || 1e-30;
+  this.sideN = Math.min(mLo, mHi)*this.kSideMin/(this.Lc*this.AN);
+  // further out (80-140 Hz), clear of a strong signal's keying sidebands: for the SNR readout only
+  var flo = [], fhi = [];
+  for(k=Math.round(80/bin); k<=Math.round(140/bin); k++){ fhi.push(ps[idx(c0+k)]); flo.push(ps[idx(c0-k)]); }
+  flo.sort(function(x,y){return x-y;}); fhi.sort(function(x,y){return x-y;});
+  this.farN = Math.max(flo[flo.length>>1], fhi[fhi.length>>1])*this.kSide/(this.Lc*this.AN);
+  // the strongest peak within +/-25 Hz (keying sidebands of a strong signal
+  // are local maxima too, so "nearest peak" would wander off onto them)
+  var best = -1e9, bestP = 0;
+  for(k=-R;k<=R;k++){ var p0 = ps[idx(k)]; if(p0 > bestP){ bestP = p0; best = k; } }
+  if(bestP < 6*med) best = -1e9;
+  this.afcConf = bestP/med;
+  if(best < -R+1 || best > R-1 || !this.afcOn) return;
+  var yl = Math.log(ps[idx(best-1)]+1e-30), yc = Math.log(bestP+1e-30), yr = Math.log(ps[idx(best+1)]+1e-30);
+  var den = yl - 2*yc + yr, off = den < 0 ? 0.5*(yl-yr)/den : 0;
+  var f = (best + Math.max(-0.5, Math.min(0.5, off)))*bin;
+  this.fo += 0.5*(f - this.fo);
+};
+// x: block of real input samples; blank: treat this block as missing (a click)
+WeakCw.prototype.push = function(x, n, blank){
+  var D = this.D, W = this.cicW, i, k;
+  for(i=0;i<n;i++){
+    var v = blank ? 0 : x[i];
+    // LO: e^{-jwt}, rotated incrementally
+    var c = this.loC, s = this.loS;
+    this.rRe[this.rPos] = v*c; this.rIm[this.rPos] = -v*s;
+    this.rPos = (this.rPos+1) % (2*D);
+    var nc = c*this.loCr - s*this.loSr; this.loS = s*this.loCr + c*this.loSr; this.loC = nc;
+    if(++this.cnt >= D){
+      this.cnt = 0;
+      var zr = 0, zi = 0;
+      for(k=0;k<2*D;k++){ var j = (this.rPos+k) % (2*D); zr += W[k]*this.rRe[j]; zi += W[k]*this.rIm[j]; }
+      this.bb(zr, zi);
+    }
+  }
+  var g = 1/Math.sqrt(this.loC*this.loC + this.loS*this.loS); this.loC *= g; this.loS *= g;
+};
+WeakCw.prototype.bb = function(zr, zi){
+  var i;
+  // AFC buffer (relative to the pitch)
+  this.aRe[this.aPos] = zr; this.aIm[this.aPos] = zi; this.aPos = (this.aPos+1) % this.AN;
+  if(++this.aCnt >= this.AN/4){ this.aCnt = 0; this.afc(); }
+  this.n++;
+  var Lc = this.Lc, R = this.RMAX, pos = this.cPos, old = (pos - Lc + R) % R;
+  var full = this.cFill >= Lc;
+  var fullRecalc = (--this.recalc <= 0);
+  if(fullRecalc) this.recalc = 2000;
+  // centre on the tone (AFC offset), then a coherent sum over Lc samples
+  var ch = this.ch[0], w = 2*Math.PI*this.fo/this.fsb;
+  var yr = this.lp(zr*ch.c + zi*ch.s, 0), yi = this.lp(zi*ch.c - zr*ch.s, 8);
+  var nc = ch.c*Math.cos(w) - ch.s*Math.sin(w); ch.s = ch.s*Math.cos(w) + ch.c*Math.sin(w); ch.c = nc;
+  if((this.n & 255) === 0){ var gg = 1/Math.sqrt(ch.c*ch.c + ch.s*ch.s); ch.c *= gg; ch.s *= gg; }
+  ch.re[pos] = yr; ch.im[pos] = yi;
+  if(fullRecalc){
+    var sr = 0, si = 0; for(var k=0;k<Lc;k++){ var j = (pos - k + R) % R; sr += ch.re[j]; si += ch.im[j]; }
+    ch.sRe = sr; ch.sIm = si;
+  } else {
+    ch.sRe += yr - ch.re[old]; ch.sIm += yi - ch.im[old];
+  }
+  this.q = (ch.sRe*ch.sRe + ch.sIm*ch.sIm)/(Lc*Lc);
+  this.cPos = (pos+1) % R; if(this.cFill < R) this.cFill++;
+  // then its power averaged over Ls samples
+  var Ls = this.Ls, sOld = (pos - Ls + R) % R;
+  this.sq[pos] = this.q;
+  if(fullRecalc){ var ss = 0; for(var k2=0;k2<Ls;k2++) ss += this.sq[(pos - k2 + R) % R]; this.sqSum = ss; }
+  else this.sqSum += this.q - this.sq[sOld];
+  var Q = Math.max(0, this.sqSum/Ls);
+  this.env = Math.sqrt(Q);
+  if(!full) return;
+  // noise: the quiet end (10th percentile) of the last 4 s
+  if((++this.pCnt & 3) === 0){
+    this.pRing[this.pPos] = Q; this.pPos = (this.pPos+1) % this.pN; if(this.pFill < this.pN) this.pFill++;
+    if((this.pPos & 63) === 0 && this.pFill > 100){
+      var m = this.pFill; for(i=0;i<m;i++) this.pSort[i] = this.pRing[i];
+      var sub = this.pSort.subarray(0, m); sub.sort();
+      var est = sub[Math.floor(0.1*m)]/this.c10;
+      this.noiseQ = this.noiseQ && this.pFill >= this.pN ? this.noiseQ + 0.35*(est - this.noiseQ) : est;
+    }
+  }
+  // Noise for the decisions: measured beside the signal. The quiet end of the
+  // signal's own envelope reads 4-5 dB high while morse is keyed (the marks
+  // smear into the gaps), so it only serves as a floor, 6 dB down, in case
+  // the spectrum beside the signal is ever filtered away.
+  this.noise = Math.max(this.sideN, 0.25*(this.noiseQ||0));
+  if(!this.noise || !this.sideN) return;
+  if(!this.mark || this.mark < this.noise) this.mark = this.noise;
+  // decision
+  var N = this.noise, M = this.mark;
+  var on = Math.max(this.Con*N, N + this.Fon*(M - N)), off = Math.max(this.Coff*N, N + this.Foff*(M - N));
+  this.thr = on;
+  var raw = this.raw;
+  if(this.n < 1.3*this.fsb) raw = false;
+  else if(!raw && Q > on) raw = true;
+  else if(raw && Q < off) raw = false;
+  this.raw = raw;
+  var minRun = Math.max(3, Math.round(0.2*this.dit*this.fsb));
+  if(raw !== this.key){
+    if(++this.run >= minRun){
+      this.key = raw; this.run = 0;
+      var nE = this.n - minRun, dS = (this.ditEst || this.dit)*this.fsb;
+      if(!raw){
+        if(this.markN > 0){ var mq = this.markPk; this.mark += (mq > this.mark ? 0.5 : 0.3)*(mq - this.mark); }
+        this.lastMark = this.lastDown >= 0 ? nE - this.lastDown : 0; this.lastUp = nE;
+      } else {
+        var g = this.lastUp >= 0 ? nE - this.lastUp : 1e9, m = this.lastMark, Dn = 0, dl = 0;
+        if(g < 2*dS && m > 0.4*dS && m < 2*dS){ Dn = (m+g)/2; dl = (m-g)/2; }
+        else if(g < 2*dS && m >= 2*dS && m < 4.5*dS){ Dn = (m+g)/4; dl = (m-3*g)/4; }
+        if(Dn > 0 && this.ditEst){
+          var De = Dn/this.fsb;
+          if(De > 0.6*this.ditEst && De < 1.6*this.ditEst){
+            this.ditEst = Math.max(0.02, Math.min(0.15, this.ditEst + 0.1*(De - this.ditEst)));
+            this.bias += 0.1*(dl - this.bias);
+          }
+        }
+        this.lastDown = nE;
+      }
+      this.markAcc = 0; this.markN = 0; this.markPk = 0;
+      var b = Math.max(-0.4*dS, Math.min(0.4*dS, this.bias));
+      this.edges.push({ down: raw, n: raw ? nE + 0.5*b : nE - 0.5*b });
+    }
+  } else this.run = 0;
+  if(this.key){ this.markAcc += Q; this.markN++; if(Q > this.markPk) this.markPk = Q; }
+  else this.mark += (N - this.mark)*(0.4/this.fsb);          // forget a gone signal over a few seconds
+};
+// Signal to noise ratio of the marks in 2.5 kHz (the way WSJT-X and the beacon monitor report it)
+WeakCw.prototype.snr2500 = function(){
+  // noise: the lowest of three estimates. Close beside the signal reads high
+  // on a strong signal (its keying sidebands); the quiet end of the envelope
+  // reads high on a weak one; 80-140 Hz out is clear of both.
+  var N = Math.min(this.sideN || 1e30, this.noiseQ || 1e30, this.farN || 1e30);
+  if(!(N < 1e30) || this.mark <= N) return -99;
+  var bw = this.fsb/this.Lc;                     // noise bandwidth of the coherent window
+  return 10*Math.log10((this.mark - N)/N) + 10*Math.log10(bw/2500) + this.snrCal;
+};
+WeakCw.prototype.snrCal = 0;
+
+// Morse gate thresholds used with this detector (dB); see the worklet.
+var WEAK_GATE = { dbMin: 3, dbOpen: 3, spOpen: 10, spGood: 8, spHold: 8, badMax: 3, goodWait: 4, ctOpen: 9.5, ctHold: 7.5, nOpen: 3 };
+
+function makeBiquad(type, fs, f0, Q){
+  let b0,b1,b2,a1,a2;
+  let x1=0,x2=0,y1=0,y2=0;
+  function design(f0,Q){
+    const w0 = 2*Math.PI*f0/fs, c = Math.cos(w0), s = Math.sin(w0), alpha = s/(2*Q);
+    let B0,B1,B2;
+    if(type==='bp'){ B0=alpha; B1=0; B2=-alpha; }
+    else if(type==='lp'){ B0=(1-c)/2; B1=1-c; B2=(1-c)/2; }
+    else { B0=(1+c)/2; B1=-(1+c); B2=(1+c)/2; }
+    const a0=1+alpha, A1=-2*c, A2=1-alpha;
+    b0=B0/a0; b1=B1/a0; b2=B2/a0; a1=A1/a0; a2=A2/a0;
+  }
+  design(f0,Q);
+  return {
+    // retune() deliberately leaves x1/x2/y1/y2 alone: rebuilding the filter
+    // object instead would zero the delay line and put an audible click in
+    // the audio every time auto-track nudges the pitch.
+    retune(f0,Q){ design(f0,Q); },
+    process(x){ const y=b0*x+b1*x1+b2*x2-a1*y1-a2*y2; x2=x1;x1=x;y2=y1;y1=y; return y; }
+  };
+}
+// 4th-order Butterworth = two biquads at these Q values
+const BW_Q = [0.54119610, 1.30656296];
+
+class QmxDsp extends AudioWorkletProcessor {
+  constructor(){
+    super();
+    this.fs = sampleRate;
+    this.N = 512;                      // Goertzel window
+    this.hist = new Float32Array(this.N);
+    this.histPos = 0;
+    this.p = {
+      mode:'cw', cwDet:'weak', cwPitch:700, cwOut:600, cwBlend:0.8, cwQ:16, cwDeb:20,
+      ssbLow:300, ssbHigh:2700, gain:1.0, agc:true, trackPitch:false
+    };
+    this.buildFilters();
+    this.buildGoertzel();
+    // Voice-mode chain (SSB/AM): noise reduction + spectral auto-notch share
+    // one STFT, then the equaliser. Verified offline before embedding.
+    this.nr = new SpectralNR(sampleRate);
+    this.eq = new VoiceEQ(sampleRate);
+    this.dec = new MorseDecoder();
+    this.wd = new WeakCw(sampleRate); this.wd.setPitch(this.p.cwPitch);
+    this.xq = [0,1,2,3].map(()=>new Float32Array(128));   // input of the last 4 blocks, for the weak-signal detector
+    this.gateEnv = 0;                  // output fade for the morse gate
+
+    // IQ input (created on first use) and the spectrum / panadapter feed
+    this.iqf = null;
+    this.iqOut = new Float32Array(128);
+    this.iqMono = false;
+    this.spec = new SpecFFT(4096);
+    this.aRing = new Float32Array(4096); this.aPos = 0;
+    this.specCount = 0;
+    this.scanCool = 0;
+    this.nbLastHits = 0; this.nbRate = 0; this.nbClock = 0;
+
+    // ── Pitch scanner ──────────────────────────────────────────────
+    // Scans the RAW input (deliberately before the CW bandpass — the
+    // bandpass would reject exactly the off-pitch signals we are looking
+    // for). Runs at a low duty cycle since a sidetone pitch does not move
+    // fast, so it costs almost nothing in the audio thread.
+    this.SCAN_N = 2048;
+    this.scanBuf = new Float32Array(this.SCAN_N);
+    this.scanPos = 0;
+    this.scanFreqs = [];
+    for(let f=300; f<=1200; f+=10) this.scanFreqs.push(f);
+    // Exact frequencies, not rounded to FFT bins: rounding put several 10 Hz
+    // grid points on the same 23 Hz bin, which biased the interpolated pitch
+    // by ~5 Hz (measured). Goertzel's magnitude is valid off-bin.
+    this.scanCoeff = this.scanFreqs.map(f=>2*Math.cos(2*Math.PI*f/this.fs));
+    this.scanWin = new Float32Array(this.SCAN_N);
+    let swp=0;
+    for(let i=0;i<this.SCAN_N;i++){
+      this.scanWin[i]=0.5-0.5*Math.cos(2*Math.PI*i/(this.SCAN_N-1));
+      swp+=this.scanWin[i]*this.scanWin[i];
+    }
+    this.scanNorm = Math.sqrt(swp*this.SCAN_N)/2;
+    // Max-hold with slow decay so a keyed signal still registers across the
+    // gaps between elements rather than vanishing on every key-up.
+    this.hold = new Float32Array(this.scanFreqs.length);
+    this.scanCount = 0;
+    this.pitchEst = 0;
+    this.pitchRaw = 0;
+    this.pitchSmooth = 0;
+    this.pitchConf = 0;
+    this.applyPitchOnce = false;
+
+    // input level metering (pre-everything)
+    this.inPeak = 0; this.inClip = 0;
+    // detector state
+    this.noise=0; this.peak=0; this.raw=false; this.key=false;
+    this.pending=false; this.pendCount=0;
+    this.hopRate = this.fs/128;
+    this.minHops = Math.max(1, Math.round(this.p.cwDeb*this.hopRate/1000));
+    // tone gate
+    this.phase=0; this.env=0;
+    this.rise = Math.max(1, Math.round(0.005*this.fs));
+    // agc
+    this.agcGain=1; this.agcPeak=0;
+    // wpm estimation
+    this.lastEdge=0; this.sampleClock=0; this.ditEst=0;
+    this.report=0;
+    this.port.onmessage = e => {
+      if(e.data && e.data.findPitch){ this.applyPitchOnce = true; return; }
+      Object.assign(this.p, e.data);
+      this.buildFilters(); this.buildGoertzel();
+      this.minHops = Math.max(1, Math.round(this.p.cwDeb*this.hopRate/1000));
+      this.nr.enabled = !!this.p.nrOn;
+      this.nr.notchOn = !!this.p.anfOn;
+      this.nr.setStrength(this.p.nrStrength || 5);
+      if(this.p.eqGains) this.eq.set(this.p.eqGains);
+      if(this.p.iq){
+        if(!this.iqf) this.iqf = new IqFront(sampleRate);
+        this.configureIq();
+      }
+    };
+  }
+  // Channel settings for the IQ demodulator, derived from the same controls
+  // the audio path uses, so switching input type needs no separate setup.
+  configureIq(){
+    const p=this.p;
+    let d = p.demod || 'usb', fc, half;
+    if(p.mode==='cw'){ d='cw'; fc=p.cwPitch; half=500; }
+    else if(p.mode==='bypass'){ d='usb'; fc=1650; half=1350; }
+    else { fc=(p.ssbLow+p.ssbHigh)/2; half=(p.ssbHigh-p.ssbLow)/2; }
+    // In IQ mode the scanner never changes cwPitch: it moves the LISTENING
+    // frequency onto the signal instead (see process()). Moving the pitch as in
+    // audio mode would move the signal with it, and the two would chase each other.
+    if(d==='cw') this.iqCwFc = fc;
+    this.iqf.configure({ demod:d, fOff:p.fOff||0, fc:fc, half:half,
+      amBw:Math.min(4500, p.ssbHigh), swap:!!p.iqSwap, bal:p.iqBal!==false,
+      nbOn:!!p.nbOn, nbThr:p.nbThr||8 });
+  }
+  buildFilters(){
+    const fs=this.fs;
+    if(!this.cwBp){
+      this.cwBp = [ makeBiquad('bp',fs,this.p.cwPitch,this.p.cwQ),
+                    makeBiquad('bp',fs,this.p.cwPitch,this.p.cwQ) ];
+      this.hp = BW_Q.map(q=>makeBiquad('hp',fs,this.p.ssbLow,q));
+      this.lp = BW_Q.map(q=>makeBiquad('lp',fs,Math.min(this.p.ssbHigh, fs/2-500),q));
+    } else {
+      this.cwBp.forEach(f=>f.retune(this.p.cwPitch,this.p.cwQ));
+      this.hp.forEach((f,i)=>f.retune(this.p.ssbLow,BW_Q[i]));
+      this.lp.forEach((f,i)=>f.retune(Math.min(this.p.ssbHigh, fs/2-500),BW_Q[i]));
+    }
+  }
+  // One scan pass over the raw-input history: Goertzel at every candidate
+  // pitch, max-hold, then parabolic interpolation around the peak for
+  // resolution finer than the 10 Hz search grid.
+  runScan(){
+    const N=this.SCAN_N, F=this.scanFreqs.length;
+    let best=-1, bestI=-1, sum=0;
+    for(let j=0;j<F;j++){
+      const c=this.scanCoeff[j];
+      let s0=0,s1=0,s2=0;
+      for(let i=0;i<N;i++){
+        const v=this.scanBuf[(this.scanPos+i)%N]*this.scanWin[i];
+        s0=v+c*s1-s2; s2=s1; s1=s0;
+      }
+      const m=Math.sqrt(Math.max(0,s1*s1+s2*s2-c*s1*s2))/this.scanNorm;
+      this.hold[j] = Math.max(m, this.hold[j]*0.90);
+      sum += this.hold[j];
+      if(this.hold[j]>best){ best=this.hold[j]; bestI=j; }
+    }
+    const mean = sum/F;
+    // Confidence = how far the peak stands above the average of the held
+    // spectrum. Low confidence means we are looking at noise, so tracking
+    // holds still rather than wandering off onto whatever is loudest.
+    this.pitchConf = mean>1e-9 ? best/mean : 0;
+    if(bestI>0 && bestI<F-1 && best>0){
+      const yl=this.hold[bestI-1], yc=this.hold[bestI], yr=this.hold[bestI+1];
+      const den=(yl-2*yc+yr);
+      const d = den!==0 ? 0.5*(yl-yr)/den : 0;
+      this.pitchRaw = this.scanFreqs[bestI] + d*10;
+    } else if(bestI>=0){
+      this.pitchRaw = this.scanFreqs[bestI];
+    }
+    // Smooth across scans. Parabolic interpolation over a MAX-HELD spectrum is
+    // inherently jittery — adjacent bins hold their maxima from different
+    // moments, so the three points are not samples of one clean peak. Measured
+    // raw spread was about +/-20 Hz on a 850 Hz tone at 12 dB SNR; this EMA
+    // pulls that down to a few Hz, which matters because the CW bandpass at
+    // Q=16 is only ~50 Hz wide.
+    if(!this.pitchSmooth) this.pitchSmooth = this.pitchRaw;
+    else this.pitchSmooth += 0.22*(this.pitchRaw - this.pitchSmooth);
+    this.pitchEst = this.pitchSmooth;
+  }
+  buildGoertzel(){
+    if(this.wd) this.wd.setPitch(this.p.cwPitch);
+    const N=this.N, f0=this.p.cwPitch, fs=this.fs;
+    const k = Math.round(N*f0/fs);
+    this.gCoeff = 2*Math.cos(2*Math.PI*k/N);
+    if(!this.win || this.win.length!==N){
+      this.win = new Float32Array(N); let wp=0;
+      for(let i=0;i<N;i++){ this.win[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1)); wp+=this.win[i]*this.win[i]; }
+      this.gNorm = Math.sqrt(wp*N)/2;
+    }
+  }
+  goertzel(){
+    // hist is a circular buffer; read it in order ending at histPos
+    let s0=0,s1=0,s2=0; const N=this.N, c=this.gCoeff;
+    for(let i=0;i<N;i++){
+      const v = this.hist[(this.histPos+i)%N]*this.win[i];
+      s0 = v + c*s1 - s2; s2=s1; s1=s0;
+    }
+    const m2 = s1*s1 + s2*s2 - c*s1*s2;
+    return Math.sqrt(Math.max(0,m2))/this.gNorm;
+  }
+  process(inputs, outputs){
+    const inp = inputs[0], out = outputs[0];
+    if(!inp || !inp.length || !out || !out.length) return true;
+    const y = out[0];
+    const n = y.length;
+    const p = this.p;
+    let x = inp[0];
+
+    // ── input level + clip detect, measured before anything else ──
+    // (in IQ mode on both channels: clipping either one ruins the image rejection)
+    let ipk=0;
+    for(let i=0;i<n;i++){ const a=Math.abs(x?x[i]:0); if(a>ipk) ipk=a; }
+    if(p.iq && this.iqf){
+      const q = inp.length>1 ? inp[1] : null;
+      this.iqMono = !q;
+      if(q) for(let i=0;i<n;i++){ const a=Math.abs(q[i]); if(a>ipk) ipk=a; }
+      this.iqf.process(x, q, n, this.iqOut);
+      x = this.iqOut;                     // everything below sees demodulated audio
+    } else {
+      for(let i=0;i<n;i++){ this.aRing[this.aPos]=x?x[i]:0; this.aPos=(this.aPos+1)&4095; }
+    }
+    this.maybeSpectrum(n);
+    this.inPeak += (ipk>this.inPeak?0.5:0.02)*(ipk-this.inPeak);
+    if(ipk>=0.985) this.inClip = 40;            // hold the clip flag ~1.5 s
+    else if(this.inClip>0) this.inClip--;
+    // The QMX mutes its receive audio while transmitting, so the input goes
+    // dead silent — nothing like band noise, which always moves. Reported so
+    // the page can ask the radio at once instead of waiting for the next poll.
+    this.silentSamples = ipk < 1e-6 ? (this.silentSamples||0) + n : 0;
+    // One rule for everything that adapts: never learn from digital silence.
+    const silentHold = !!p.txHold || ipk < 1e-6;
+    this.nr.freeze = silentHold;
+
+    // ── feed the raw-input scan buffer and scan at low duty cycle ──
+    for(let i=0;i<n;i++){ this.scanBuf[this.scanPos]=x?x[i]:0; this.scanPos=(this.scanPos+1)%this.SCAN_N; }
+    if(p.mode==='cw' && !silentHold && (++this.scanCount % 16)===0 && this.scanCool>0) this.scanCool--;
+    else if(p.mode==='cw' && !silentHold && (this.scanCount % 16)===0){
+      this.runScan();
+      const conf = this.pitchConf, est = this.pitchEst;
+      if(p.iq && this.iqf && conf > 3.0 && est>=300 && est<=1200){
+        // IQ: keep the tone where it is and move where we listen instead (AFC)
+        const delta = est - this.iqCwFc;
+        const once = this.applyPitchOnce;
+        if(once || (p.trackPitch && Math.abs(delta) > 4)){
+          const moved = once ? delta : 0.30*delta;
+          this.p.fOff = (p.fOff||0) + moved;
+          this.applyPitchOnce = false;
+          this.configureIq();
+          // The signal now sits 'moved' Hz lower in the audio. Shift the scan
+          // history and the smoothed estimate to match, rather than clearing
+          // them: cleared, the next few estimates came from a near-empty history
+          // and tracking wandered +/-40 Hz (measured). Skip two scans while the
+          // scan buffer refills with audio from after the move.
+          // Fractional shift (linear interpolation): rounding to whole 10 Hz
+          // bins left small corrections unshifted and tracking ran away.
+          const sh = moved/10, F = this.hold.length, t = new Float32Array(F);
+          for(let j=0;j<F;j++){
+            const x = j+sh, k = Math.floor(x), f = x-k;
+            const a = (k>=0 && k<F) ? this.hold[k] : 0, b = (k+1>=0 && k+1<F) ? this.hold[k+1] : 0;
+            t[j] = a + f*(b-a);
+          }
+          this.hold = t;
+          this.pitchSmooth -= moved; this.scanCool = 2;
+          this.port.postMessage({ newOff: this.p.fOff });
+        }
+      } else if(conf > 3.0 && est>=300 && est<=1200){
+        if(this.applyPitchOnce){
+          this.p.cwPitch = Math.round(est);
+          this.buildFilters(); this.buildGoertzel();
+          this.applyPitchOnce = false;
+          this.port.postMessage({ newPitch: this.p.cwPitch });
+        } else if(p.trackPitch && Math.abs(est-this.p.cwPitch) > 4){
+          // ease toward the estimate rather than jumping, so a brief strong
+          // interferer cannot yank the filter off the wanted signal
+          this.p.cwPitch = Math.round(this.p.cwPitch + 0.30*(est-this.p.cwPitch));
+          this.buildFilters(); this.buildGoertzel();
+          this.port.postMessage({ newPitch: this.p.cwPitch });
+        }
+      }
+    }
+
+    if(p.mode==='bypass'){
+      for(let i=0;i<n;i++) y[i] = (x?x[i]:0)*p.gain;
+      if(out.length>1) out[1].set(y);
+      this.maybeReport(0,false);
+      return true;
+    }
+
+    // ── filter ──
+    const filt = new Float32Array(n);
+    let blockE = 0, blockPk = 0;
+    if(p.mode==='cw'){
+      for(let i=0;i<n;i++){
+        const xi=x?x[i]:0; let v=this.cwBp[0].process(xi); v=this.cwBp[1].process(v); filt[i]=v;
+        const e2=xi*xi; blockE+=e2; if(e2>blockPk) blockPk=e2;   // raw energy and peak, for click detection
+      }
+      blockE/=n;
+    } else {
+      for(let i=0;i<n;i++){
+        let v=x?x[i]:0;
+        v=this.hp[0].process(v); v=this.hp[1].process(v);
+        v=this.lp[0].process(v); v=this.lp[1].process(v);
+        v=this.nr.push(v);
+        v=this.eq.process(v);
+        filt[i]=v;
+      }
+    }
+
+    // The CW detector takes the signal from BEFORE the AGC. It only compares
+    // levels with each other, so it does not need AGC, and after AGC it
+    // measured badly: during quiet noise the AGC turns up to 60x, the first
+    // element of a new signal came through huge, and the peak it left behind
+    // held the threshold above the real signal for ~4 s (no keying at all).
+    const det = p.mode==='cw' ? filt.slice() : null;
+
+    // ── AGC on the off-air path ──
+    if(p.agc){
+      // Not updated on digital silence (radio transmitting). Measured: with
+      // nothing to hear it wound up to maximum gain, and the first moments of
+      // receive after TX came through so loud that the CW detector's peak
+      // tracker jumped and then held its threshold above the real signal —
+      // no keying for seconds afterwards.
+      if(!silentHold){
+        let pk=0; for(let i=0;i<n;i++){ const a=Math.abs(filt[i]); if(a>pk) pk=a; }
+        this.agcPeak += (pk>this.agcPeak?0.25:0.004)*(pk-this.agcPeak);
+        const want = 0.28/Math.max(this.agcPeak,1e-4);
+        this.agcGain += 0.05*(Math.min(Math.max(want,0.05),60)-this.agcGain);
+      }
+      for(let i=0;i<n;i++) filt[i]*=this.agcGain;
+    }
+
+    if(p.mode==='ssb'){
+      for(let i=0;i<n;i++) y[i]=filt[i]*p.gain;
+      if(out.length>1) out[1].set(y);
+      this.maybeReport(0,false);
+      return true;
+    }
+
+    // While the radio transmits there is nothing to receive; freeze the
+    // detector rather than let seconds of silence drag its noise floor and
+    // peak estimates down, which would upset it for a while after RX resumes.
+    // ipk < 1e-6 = this block is exact digital silence. Held locally with no
+    // delay: waiting for the page to confirm TX took ~200 ms, by which time the
+    // fast-falling noise tracker had already collapsed to zero (measured), so
+    // the hold froze a ruined value. A receiver on the air never produces exact
+    // digital silence, so skipping such blocks is safe whatever the cause.
+    if(silentHold){
+      this.sampleClock += n; this.dec.tick(this.sampleClock/this.fs);   // lets the gate close on silence
+      this.key=false; this.raw=false; this.pendCount=0;
+      for(let i=0;i<n;i++) y[i]=0;
+      if(out.length>1) out[1].set(y);
+      this.maybeReport(0, true, 0);
+      return true;
+    }
+
+    // ── CW: envelope + key state (one decision per 128-sample block) ──
+    for(let i=0;i<n;i++){ this.hist[this.histPos]=det[i]; this.histPos=(this.histPos+1)%this.N; }
+    const envMag = this.goertzel();
+
+    // ── Click rejection ──
+    // A click (switch-mode supply, electric fence, USB glitch, static crash)
+    // is a short burst: the input energy jumps and is back down within a few
+    // milliseconds. A morse element, even a fast dit, stays up for 30 ms or
+    // more. Every level decision is therefore made 3 blocks (8 ms) late, by
+    // which time it is known whether a jump was a click; if it was, the key is
+    // held as it was and the jump is kept out of the level trackers for 32 ms
+    // (the filter's ringing plus the detector's 10 ms window).
+    // Measured before this existed: with no signal, every click keyed a clean
+    // regenerated beep, which sounded like feedback.
+    // Judged on the block's PEAK sample against the average level before it: a
+    // click is a spike, so its peak stands out even when, averaged over the
+    // block, it barely registers. Band noise almost never peaks 14 dB above
+    // its own average level; a morse element does (a sine peaks 3 dB over its
+    // average) but it is still there 5-8 ms later, which a click is not.
+    if(!this.eHist){ this.eHist=new Float64Array(8); this.pHist=new Float64Array(8); this.envQ=new Float64Array(4); this.hopN=0; this.clickHold=0; this.clicks=0; }
+    const eh=this.eHist, hb=this.hopN;
+    eh[hb&7]=blockE; this.pHist[hb&7]=blockPk; this.envQ[hb&3]=envMag; this.hopN++;
+    if(hb>=5 && p.clickRej!==false){
+      const c=this.pHist[(hb-3)&7], ref=Math.max(1e-14, 0.5*(eh[(hb-5)&7]+eh[(hb-4)&7]));
+      const after=Math.max(eh[(hb-1)&7], eh[hb&7]);
+      if(c > 25*ref && after < 2.5*ref){           // spike 14 dB over the level, gone again 5-8 ms later
+        this.clickHold = Math.round(0.032*this.hopRate); this.clicks++; this.clickSeen = true;
+      }
+    }
+    // Weak-signal detector (see WeakCw). Always fed, so switching detector is
+    // seamless; its input runs 3 blocks late like the classic decisions, so a
+    // click found in that block is known in time to be blanked out of it.
+    const clickNow = this.clickHold === Math.round(0.032*this.hopRate);
+    this.xq[hb&3].set(x ? x.subarray(0, 128) : new Float32Array(128));
+    const wd = this.wd, dec = this.dec;
+    // Window matched to the speed: the detector's own estimate once the
+    // decoder has locked on (seeded from the decoder's); while it searches,
+    // a window for 25-34 wpm, so faster morse is not smeared.
+    if(dec.gateOpen && dec.dit && (!wd.ditEst || wd.ditEst > 1.5*dec.dit || wd.ditEst < dec.dit/1.5)){ wd.ditEst = dec.dit; wd.bias = 0; }
+    wd.setDit(dec.gateOpen && wd.ditEst ? wd.ditEst : Math.max(0.035, Math.min(wd.ditEst || 0.048, 0.048)));
+    if(hb>=3) wd.push(this.xq[(hb-3)&3], n, clickNow);
+    let envD, snrDb;
+    const weak = p.cwDet !== 'classic';
+    // Gate thresholds. Weak: "real signal here" is judged by how far the
+    // tone's peak in the AFC spectrum (1 Hz resolution, ~1 s average) stands
+    // above the noise beside it, in dB, in place of the envelope spread. On
+    // noise alone it measured at most 7 dB; morse at -16 dB in 2.5 kHz, 8-14 dB.
+    if(!dec.fixed){
+      if(weak){ dec.dbMin = WEAK_GATE.dbMin; dec.dbOpen = WEAK_GATE.dbOpen; dec.spOpen = WEAK_GATE.spOpen; dec.spGood = WEAK_GATE.spGood; dec.spHold = WEAK_GATE.spHold; dec.badMax = WEAK_GATE.badMax; dec.goodWait = WEAK_GATE.goodWait; dec.lenient = true; dec.ctOpen = WEAK_GATE.ctOpen; dec.ctHold = WEAK_GATE.ctHold; dec.nOpen = WEAK_GATE.nOpen; }
+      else { dec.dbMin = 6; dec.dbOpen = 8; dec.spOpen = 14; dec.spGood = 12; dec.spHold = 12; dec.badMax = 3; dec.goodWait = 4; dec.lenient = false; dec.ctOpen = 0; dec.ctHold = 0; dec.nOpen = 3; }
+    }
+    if(weak){
+      if(this.clickHold > 0) this.clickHold--;
+      envD = wd.env; snrDb = wd.snr2500();
+      this.noise = Math.sqrt(wd.noise); this.peak = Math.sqrt(wd.mark); this.thrA = Math.sqrt(wd.thr);
+    } else {
+      this.thrA = 0;
+      envD = hb>=3 ? this.envQ[(hb-3)&3] : envMag;   // envelope 3 blocks ago
+      const inClick = this.clickHold > 0;
+      if(inClick) this.clickHold--;
+
+      // Warm-up: for the first 1.5 s after Start the trackers adapt 12x faster.
+      // Measured without it: the AGC ramps the level up while the noise estimate
+      // is still ~0, the key stuck down for 3.4 s, and the peak left behind held
+      // the threshold too high until ~7 s — deaf for the first seven seconds.
+      this.warmHops = (this.warmHops||0) + 1;
+      const wf = this.warmHops < 1.5*this.hopRate ? 12 : 1;
+      if(!inClick){
+        this.noise += (envD<this.noise?0.30:Math.min(0.3,0.0020*wf))*(envD-this.noise);
+        this.peak  += (envD>this.peak ?0.30:Math.min(0.3,0.0015*wf))*(envD-this.peak);
+      }
+
+      const span = this.peak-this.noise;
+      snrDb = 20*Math.log10((this.peak+1e-12)/(this.noise+1e-12));
+      if(inClick) this.raw = this.key;             // a click: hold the key as it was
+      else if(!(span>0 && snrDb>4.0)) this.raw=false;
+      else{
+        const hi=this.noise+0.55*span, lo=this.noise+0.35*span;
+        if(!this.raw && envD>hi) this.raw=true;
+        else if(this.raw && envD<lo) this.raw=false;
+      }
+      if(this.warmHops < 0.5*this.hopRate) this.raw=false;     // no keying while the levels settle
+    }
+    this.envAcc = (this.envAcc||0) + envD; this.envAccN = (this.envAccN||0) + 1;
+    // envelope spread for the morse gate: p90/p30 of the last 2 s, every 8 blocks
+    if(!this.spRing){ this.spN = Math.round(2*this.hopRate); this.spRing = new Float32Array(this.spN); this.spPos = 0; this.spFill = 0; this.spSort = new Float32Array(this.spN); }
+    this.spRing[this.spPos] = envD; this.spPos = (this.spPos+1) % this.spN; if(this.spFill < this.spN) this.spFill++;
+    if(this.spFill === this.spN && (this.spPos & 7) === 0){
+      this.spSort.set(this.spRing); this.spSort.sort();
+      const hi = this.spSort[Math.floor(0.9*this.spN)], lo = this.spSort[Math.floor(0.3*this.spN)];
+      this.dec.spread = this.envSpread = 20*Math.log10((hi+1e-15)/(lo+1e-15));
+      this.dec.quiet = lo;
+    }
+    if(weak){
+      // AFC settling: marks measured while the detector was still sliding onto
+      // the tone come out broken up and would give the decoder a false speed.
+      // Drop them, and keep the gate shut until the AFC has held still for 1 s.
+      const tS = this.sampleClock/this.fs;
+      if(this.foPrev === undefined) this.foPrev = wd.fo;
+      if(Math.abs(wd.fo - this.foPrev) > 1){ this.foMoveT = tS; if(!dec.gateOpen) dec.tl = []; }
+      this.foPrev = wd.fo;
+      const afcStill = !(tS - this.foMoveT < 1.0);
+      dec.spread = afcStill || dec.gateOpen ? 10*Math.log10(wd.afcConf + 1e-9) : 0; dec.contrast = this.envSpread || 0;
+      // key changes, dated back by the detector's hold-off
+      for(const e of wd.edges){
+        this.key = e.down;
+        dec.edge(e.down, this.sampleClock/this.fs - (wd.n - e.n)/wd.fsb, this.envAccN ? this.envAcc/this.envAccN : envD);
+        this.envAcc = 0; this.envAccN = 0;
+      }
+      // Regenerated tone: key-down held back by the measured mark stretch, so
+      // its marks and spaces come out at their true lengths.
+      const tNow = this.sampleClock/this.fs;
+      if(wd.key){ if(!(this.kdAt >= 0)) this.kdAt = tNow + Math.max(0, wd.bias)/wd.fsb; this.key = tNow >= this.kdAt; }
+      else { this.kdAt = -1; this.key = false; }
+      this.raw = wd.key; this.pendCount = 0;
+      // the detector's speed is measured free of threshold bias; the decoder uses it
+      if(dec.gateOpen && wd.ditEst) dec.dit = wd.ditEst;
+    } else {
+      if(this.raw!==this.key){
+        if(this.raw===this.pending) this.pendCount++;
+        else{ this.pending=this.raw; this.pendCount=1; }
+        if(this.pendCount>=this.minHops){
+          this.key=this.raw; this.pendCount=0;
+          // crude speed estimate from key-down durations
+          if(!this.key){
+            const dur=(this.sampleClock-this.lastEdge)/this.fs;
+            if(dur>0.015 && dur<0.4){
+              if(!this.ditEst) this.ditEst=dur;
+              else this.ditEst += 0.15*(Math.min(dur,this.ditEst*1.6)-this.ditEst);
+            }
+          }
+          this.lastEdge=this.sampleClock;
+          // mean envelope over the interval that just ended (a mark if the key
+          // went up, a gap if it went down), for the decoder's contrast test
+          this.dec.edge(this.key, this.sampleClock/this.fs, this.envAccN ? this.envAcc/this.envAccN : 0);
+          this.envAcc = 0; this.envAccN = 0;
+        }
+      } else { this.pendCount=0; this.pending=this.raw; }
+    }
+    wd.edges.length = 0;
+    this.sampleClock += n;
+    this.dec.tick(this.sampleClock/this.fs);
+
+    // ── output: blend regenerated tone with filtered audio ──
+    // Morse gate: quiet until the decoder has seen real morse, 10 ms fades
+    const gTarget = (p.morseGate===false || this.dec.gateOpen) ? 1 : 0;
+    const gStep = 1/(0.010*this.fs);
+    const dphi = 2*Math.PI*p.cwOut/this.fs;
+    const step = 1/this.rise;
+    const b = p.cwBlend;
+    for(let i=0;i<n;i++){
+      const t = this.key?1:0;
+      if(this.env<t) this.env=Math.min(1,this.env+step);
+      else if(this.env>t) this.env=Math.max(0,this.env-step);
+      const shaped = 0.5-0.5*Math.cos(Math.PI*this.env);
+      this.phase += dphi; if(this.phase>2*Math.PI) this.phase-=2*Math.PI;
+      const tone = Math.sin(this.phase)*shaped*0.34;
+      if(this.gateEnv<gTarget) this.gateEnv=Math.min(gTarget,this.gateEnv+gStep);
+      else if(this.gateEnv>gTarget) this.gateEnv=Math.max(gTarget,this.gateEnv-gStep);
+      y[i] = ((1-b)*filt[i] + b*tone)*p.gain*this.gateEnv;
+    }
+    if(out.length>1) out[1].set(y);
+
+    this.maybeReport(envD, true, snrDb);
+    return true;
+  }
+  // Spectrum for the panadapter, ~15 times a second. IQ: +/-fs/2 around the
+  // radio's frequency, 0 Hz in the middle. Audio: 0..fs/2 of the input.
+  maybeSpectrum(n){
+    this.specCount += n;
+    if(this.specCount < this.fs/15) return;
+    this.specCount = 0;
+    const iq = !!(this.p.iq && this.iqf);
+    const out = new Float32Array(iq ? 4096 : 2048);
+    if(iq) this.spec.fromRing(this.iqf.ringRe, this.iqf.ringIm, this.iqf.ringPos, out);
+    else   this.spec.fromRing(this.aRing, null, this.aPos, out);
+    this.port.postMessage({ spec: out, iq: iq, fs: this.fs }, [out.buffer]);
+  }
+  maybeReport(envMag, isCw, snrDb){
+    this.report += 128;
+    if(this.report < this.fs/25) return;   // ~25 Hz UI updates
+    this.report = 0;
+    const clickFlag = !!this.clickSeen; this.clickSeen = false;
+    let iqs = null;
+    if(this.p.iq && this.iqf){
+      const st = this.iqf.status();
+      this.nbClock += 1/25;
+      if(this.nbClock >= 1){ this.nbRate = st.nbHits - this.nbLastHits; this.nbLastHits = st.nbHits; this.nbClock = 0; }
+      iqs = { lock: st.pllLock, pllHz: st.pllHz, gain: st.balGain, phase: st.balPhaseDeg, nbRate: this.nbRate, mono: this.iqMono };
+    }
+    const wpm = this.dec.dit ? this.dec.wpm() : (this.ditEst>0 ? Math.round(1.2/this.ditEst) : 0);
+    const txt = this.dec.take();
+    this.port.postMessage({
+      env: envMag, noise: this.noise, peak: this.peak,
+      thr: this.thrA ? this.thrA : this.noise + 0.55*(this.peak-this.noise),
+      weak: this.p.cwDet !== 'classic', afc: this.wd.fo, afcConf: this.wd.afcConf,
+      key: this.key, snr: isCw?snrDb:0, wpm: (wpm>3&&wpm<80)?wpm:0,
+      text: txt, gate: this.dec.gateOpen,
+      inLevel: this.inPeak, inClip: this.inClip>0,
+      silent: (this.silentSamples||0) > 0.15*this.fs,
+      pitchEst: this.pitchEst, pitchConf: this.pitchConf,
+      pitchNow: this.p.cwPitch, iq: iqs,
+      click: clickFlag, clicks: this.clicks||0,
+      notches: this.nr.notches.map(k => Math.round(k*sampleRate/this.nr.N))
+    });
+  }
+}
+registerProcessor('qmx-dsp', QmxDsp);
+`;
+
+// ── State ─────────────────────────────────────────────────────────────
+let ctx=null, node=null, stream=null, srcNode=null;
+let port=null, reader=null, keepReading=false, catTimer=null;
+let mode='cw';
+let lastSMeter=null, pollPhase=0;
+// IQ input state. iqOff = where we listen, in Hz relative to the centre of the
+// I/Q spectrum (the radio's LO). For SSB it is the suppressed-carrier point,
+// for CW the signal itself, for AM the carrier.
+let iqActive=false, iqOff=0, iqRadio=null, radioModeName=null, lastQ91=0;
+const hist=[];  // scope history
+const clickRate={t:0,n:0};
+const DEC_MAX = 6000;
+function addDecoded(t){
+  const box=$('decText'); if(!box) return;
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  let s = box.textContent + t;
+  if(s.length > DEC_MAX) s = s.slice(s.length - DEC_MAX);
+  box.textContent = s;
+  if(atBottom) box.scrollTop = box.scrollHeight;
+}
+
+const $=id=>document.getElementById(id);
+
+// ── Audio ─────────────────────────────────────────────────────────────
+async function listDevices(){
+  try{
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const ins = devs.filter(d=>d.kind==='audioinput');
+    const outs= devs.filter(d=>d.kind==='audiooutput');
+    $('inDev').innerHTML = ins.length
+      ? ins.map(d=>`<option value="${d.deviceId}">${d.label||'Input '+d.deviceId.slice(0,6)}</option>`).join('')
+      : '<option value="">— no inputs found —</option>';
+    $('outDev').innerHTML = '<option value="">System default</option>' +
+      outs.map(d=>`<option value="${d.deviceId}">${d.label||'Output '+d.deviceId.slice(0,6)}</option>`).join('');
+  }catch(e){ console.warn('enumerateDevices', e); }
+}
+
+async function start(){
+  try{
+    const devId = $('inDev').value;
+    // These three MUST be off — browser voice processing destroys weak signals.
+    // deviceId is only constrained when a real device has actually been picked;
+    // before permission is granted the list holds a placeholder with no value,
+    // and passing that as an exact constraint throws OverconstrainedError.
+    const wantIq = $('inType').value==='iq';
+    const audioReq = {
+      echoCancellation:false, noiseSuppression:false, autoGainControl:false,
+      // IQ needs both channels untouched; audio is fine as mono
+      channelCount: wantIq ? {ideal:2} : 1
+    };
+    if(devId) audioReq.deviceId = { exact: devId };
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioReq });
+    }catch(err){
+      // Fall back to the default input rather than dead-ending on a stale id
+      if(devId){ delete audioReq.deviceId; stream = await navigator.mediaDevices.getUserMedia({ audio: audioReq }); }
+      else throw err;
+    }
+    await listDevices();
+    // Re-select whatever we actually opened so the UI matches reality
+    try{
+      const t = stream.getAudioTracks()[0];
+      const id = t && t.getSettings ? t.getSettings().deviceId : null;
+      if(id) $('inDev').value = id;
+    }catch(e){}
+
+    // IQ: run at the radio's 48 kHz so the I/Q samples are not resampled and
+    // the panadapter really is +/-24 kHz wide
+    ctx = wantIq ? new AudioContext({ latencyHint:'interactive', sampleRate:48000 })
+                 : new AudioContext({ latencyHint:'interactive' });
+    // Load the worklet from a data: URL, NOT a blob: URL. Verified in Chrome:
+    // from a file:// page a blob: worklet module is refused ("Unable to load a
+    // worklet's module") while a data: URL loads fine. Both work when served
+    // over http. Using data: first means this tool runs equally well opened
+    // straight off disk or served from one of your local node servers.
+    // encodeURIComponent rather than btoa so non-ASCII in the source can't break it.
+    const dataUrl = 'data:application/javascript;charset=utf-8,' + encodeURIComponent(WORKLET_SRC);
+    try{
+      await ctx.audioWorklet.addModule(dataUrl);
+    }catch(e1){
+      const blob = new Blob([WORKLET_SRC], {type:'application/javascript'});
+      await ctx.audioWorklet.addModule(URL.createObjectURL(blob));
+    }
+
+    srcNode = ctx.createMediaStreamSource(stream);
+    // 'explicit' + 'discrete' stops Web Audio mixing I and Q together into mono
+    node = new AudioWorkletNode(ctx,'qmx-dsp', wantIq
+      ? {numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2],channelCount:2,channelCountMode:'explicit',channelInterpretation:'discrete'}
+      : {numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]});
+    node.port.onmessage = e => onMeter(e.data);
+    srcNode.connect(node).connect(ctx.destination);
+
+    const outId = $('outDev').value;
+    if(outId && ctx.setSinkId){ try{ await ctx.setSinkId(outId); }catch(e){ console.warn('setSinkId',e); } }
+
+    iqActive = wantIq;
+    specReset();
+    if(iqActive){
+      if(port){ catSend('Q91;'); catSend('Q9;'); }
+      let ch = null;
+      try{ ch = stream.getAudioTracks()[0].getSettings().channelCount; }catch(e){}
+      showIqWarn(ch===1 ? 'This input delivered ONE channel. I/Q needs a stereo device — pick the QMX\'s own USB audio input.' : '');
+    }
+    updateIqPill();
+    pushParams();
+    $('startBtn').disabled=true; $('stopBtn').disabled=false;
+    setPill('audioPill','on', (iqActive?'IQ ':'Audio ')+ctx.sampleRate/1000+'k');
+  }catch(e){
+    setPill('audioPill','off','Audio error');
+    alert('Could not start audio: '+e.message);
+  }
+}
+
+function stop(){
+  if(iqActive && port) catSend('Q90;');      // give the radio its normal audio back
+  iqActive=false; updateIqPill(); showIqWarn('');
+  if(node){ node.disconnect(); node=null; }
+  if(srcNode){ srcNode.disconnect(); srcNode=null; }
+  if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
+  if(ctx){ ctx.close(); ctx=null; }
+  $('startBtn').disabled=false; $('stopBtn').disabled=true;
+  setPill('audioPill','off','Audio idle');
+  // Clear the meters: a frozen "ok" and green bar read as if audio were
+  // still arriving when nothing is running at all.
+  $('lvlBar').style.width='0%'; $('clipInd').textContent='—'; $('clipInd').className='val';
+  $('keyLamp').classList.remove('down'); $('mSnr').textContent='—'; $('mWpm').textContent='—';
+  specReset(); updateListen();
+}
+
+function pushParams(){
+  scheduleSave();
+  updateListen();
+  if(!node) return;
+  const bw = parseInt($('ssbBw').value,10);
+  const low= parseInt($('ssbLow').value,10);
+  node.port.postMessage({
+    mode: mode==='am' ? 'ssb' : mode,
+    cwPitch: parseInt($('cwPitch').value,10),
+    cwOut:   parseInt($('cwOut').value,10),
+    cwBlend: parseInt($('cwBlend').value,10)/100,
+    cwQ:     parseInt($('cwQ').value,10),
+    cwDeb:   parseInt($('cwDeb').value,10),
+    cwDet:   $('cwDet').value,
+    ssbLow:  low,
+    ssbHigh: low + bw,
+    gain:    parseInt($('gain').value,10)/100,
+    agc:     $('agc').checked,
+    trackPitch: $('trackPitch').checked,
+    clickRej:   $('clickRej').checked,
+    morseGate:  $('morseGate').checked,
+    txHold:     radioTx,
+    nrOn:       $('nrOn').checked,
+    nrStrength: parseInt($('nrStr').value,10),
+    anfOn:      $('anfOn').checked,
+    eqGains:    EQ_UI.map((_,i)=>parseInt($('eq'+i).value,10)),
+    iq:         iqActive,
+    demod:      currentDemod(),
+    fOff:       iqOff,
+    iqSwap:     $('iqSwap').checked,
+    iqBal:      $('iqBal').checked,
+    nbOn:       $('nbOn').checked,
+    nbThr:      parseInt($('nbThr').value,10)
+  });
+}
+
+// ── Meters + scope ────────────────────────────────────────────────────
+function onMeter(d){
+  if(d.spec){ onSpectrum(d); return; }
+  if(d.newOff !== undefined){ iqOff = d.newOff; updateListen(); return; }   // IQ Find pitch / track moved the listening point
+  if(d.iq) showIqStatus(d.iq);
+  if(d.silent !== undefined){
+    onInputSilence(d.silent);
+    if(d.silent && !d.inClip) { $('clipInd').textContent='silent'; $('clipInd').className='val ok'; }
+  }
+  d.tx = radioTx;
+  if(d.newPitch){                      // worklet retuned itself
+    $('cwPitch').value = d.newPitch;
+    $('cwPitchV').textContent = d.newPitch+' Hz';
+    scheduleSave();
+    return;
+  }
+  if(d.notches !== undefined && isVoice(mode)){
+    $('anfV').textContent = !$('anfOn').checked ? 'off'
+      : d.notches.length ? 'notching ' + d.notches.join(', ') + ' Hz' : 'watching — none found';
+  }
+  if(d.inLevel !== undefined){
+    const pct = Math.min(100, d.inLevel*130);
+    $('lvlBar').style.width = pct.toFixed(0)+'%';
+    const ci=$('clipInd');
+    if(d.inClip){ ci.textContent='CLIP'; ci.className='val clip'; }
+    else if(d.inLevel < 0.004){ ci.textContent='quiet'; ci.className='val ok'; }
+    else { ci.textContent='ok'; ci.className='val ok'; }
+  }
+  if(d.text) addDecoded(d.text);
+  if(d.gate !== undefined && mode==='cw'){
+    const on=$('morseGate').checked;
+    $('gateV').textContent = !on ? 'off — always audible' : d.gate ? 'open'+(d.wpm?' — '+d.wpm+' wpm':'') : 'waiting for morse…';
+    $('gateV').style.color = on && d.gate ? 'var(--green)' : '';
+  }
+  if(d.clicks !== undefined && mode==='cw'){
+    const now=performance.now();
+    if(!clickRate.t){ clickRate.t=now; clickRate.n=d.clicks; }
+    else if(now-clickRate.t > 1000){
+      const r=(d.clicks-clickRate.n)*1000/(now-clickRate.t); clickRate.t=now; clickRate.n=d.clicks;
+      $('clickV').textContent = !$('clickRej').checked ? 'off' : (r>=0.05 ? r.toFixed(1)+' clicks/s ignored' : 'none seen');
+    }
+  }
+  if(d.weak !== undefined && mode==='cw'){
+    $('mSnrLbl').textContent = d.weak ? 'SNR 2.5k' : 'SNR dB';
+    $('afcV').textContent = !d.weak ? '' : d.afcConf > 6
+      ? 'AFC ' + (d.afc >= 0 ? '+' : '−') + Math.abs(d.afc).toFixed(0) + ' Hz' : 'AFC searching';
+  }
+  if(d.pitchEst && mode==='cw'){
+    $('pitchDet').textContent = d.pitchConf > 3.0
+      ? 'detected '+Math.round(d.pitchEst)+' Hz' : 'detected —';
+  }
+  // With a silent input the noise floor tends to 0 and the dB ratio blows up,
+  // so show a dash rather than a meaningless 200+ dB reading.
+  const snrOk = mode==='cw' && isFinite(d.snr) && d.peak > 1e-7 && d.snr < 90;
+  $('mSnr').textContent = snrOk ? d.snr.toFixed(1) : '—';
+  $('mWpm').textContent = (mode==='cw' && d.wpm) ? d.wpm : '—';   // CW-only readout; was showing stale values in SSB
+  $('keyLamp').classList.toggle('down', !!d.key);
+  d.s = lastSMeter;          // stamp the latest CAT S reading onto this frame
+  hist.push(d);
+  if(hist.length>560) hist.shift();
+  drawScope();
+}
+
+// Canvas draws in JavaScript, so CSS variables do not reach it on their own —
+// read them here. Cached, and refreshed whenever the theme changes, rather than
+// calling getComputedStyle 25 times a second.
+let scopePal = null;
+function readScopePalette(){
+  const cs = getComputedStyle(document.documentElement);
+  const v = n => cs.getPropertyValue(n).trim();
+  scopePal = { bg:v('--scope-bg'), env:v('--tr-env'), thr:v('--tr-thr'),
+               noise:v('--tr-noise'), s:v('--tr-s'), key:v('--tr-key'),
+               accent:v('--accent'), grid:v('--border'), text2:v('--text2'), amber:v('--amber') };
+}
+
+function drawScope(){
+  if(!scopePal) readScopePalette();
+  const c=$('scope'), g=c.getContext('2d');
+  const W=c.width, H=c.height;
+  g.clearRect(0,0,W,H);
+  g.fillStyle=scopePal.bg; g.fillRect(0,0,W,H);
+  if(!hist.length) return;
+  let mx=1e-6;
+  for(const h of hist) mx=Math.max(mx,h.env,h.peak);
+  const sy=v=>H-4-(v/mx)*(H-24);
+
+  // transmit periods, shaded red: the receiver is muted then, so the trace
+  // flatlines — the shading says why
+  g.fillStyle='rgba(248,81,73,0.18)';
+  for(let i=0;i<hist.length;i++) if(hist[i].tx) g.fillRect(i,0,1,H);
+
+  // rejected clicks, as grey marks
+  g.fillStyle=scopePal.noise;
+  for(let i=0;i<hist.length;i++) if(hist[i].click) g.fillRect(i,12,1,H-12);
+
+  // key state bar
+  g.fillStyle=scopePal.key;
+  for(let i=0;i<hist.length;i++) if(hist[i].key) g.fillRect(i,2,1,7);
+
+  // threshold
+  g.strokeStyle=scopePal.thr; g.setLineDash([3,3]); g.lineWidth=1; g.beginPath();
+  hist.forEach((h,i)=>{ const y=sy(h.thr); i?g.lineTo(i,y):g.moveTo(i,y); });
+  g.stroke(); g.setLineDash([]);
+
+  // noise floor
+  g.strokeStyle=scopePal.noise; g.beginPath();
+  hist.forEach((h,i)=>{ const y=sy(h.noise); i?g.lineTo(i,y):g.moveTo(i,y); });
+  g.stroke();
+
+  // radio S-meter (own scale, drawn as a faint reference against the envelope)
+  if(hist.some(h=>h.s!==undefined && h.s!==null)){
+    g.strokeStyle=scopePal.s; g.globalAlpha=0.55; g.lineWidth=1; g.beginPath();
+    let started=false;
+    hist.forEach((h,i)=>{
+      if(h.s===undefined||h.s===null) return;
+      const y=H-4-(Math.min(h.s,30)/30)*(H-24);
+      started?g.lineTo(i,y):(g.moveTo(i,y),started=true);
+    });
+    g.stroke(); g.globalAlpha=1;
+  }
+
+  // envelope
+  g.strokeStyle=scopePal.env; g.lineWidth=1.3; g.beginPath();
+  hist.forEach((h,i)=>{ const y=sy(h.env); i?g.lineTo(i,y):g.moveTo(i,y); });
+  g.stroke();
+}
+
+
+// ── Wheel / arrow-key tuning guard ────────────────────────────────────
+// Two ways the dial used to turn without the pointer really being on it:
+//  1. Scrolling the page with the wheel: as the tuning panel or spectrum slid
+//     under the pointer, the wheel was taken over and tuned the radio instead
+//     of scrolling. Now, while the page is scrolling (and for 0.4 s after), the
+//     wheel keeps scrolling the page.
+//  2. "Pointer is over the knob" came from mouseenter/mouseleave, which only
+//     update when the MOUSE moves. If the page scrolled the knob away from
+//     under a still pointer, the arrow keys kept tuning. Now the pointer's
+//     real position is checked against where the panel is at that moment.
+let lastMouse = {x:-1e4, y:-1e4}, lastPageScroll = 0;
+document.addEventListener('mousemove', e=>{ lastMouse={x:e.clientX, y:e.clientY}; }, true);
+document.addEventListener('mouseleave', ()=>{ lastMouse={x:-1e4, y:-1e4}; });
+window.addEventListener('scroll', ()=>{ lastPageScroll=performance.now(); }, {passive:true});
+function pointerOver(el){
+  if(!el) return false;
+  const r=el.getBoundingClientRect();
+  return lastMouse.x>=r.left && lastMouse.x<=r.right && lastMouse.y>=r.top && lastMouse.y<=r.bottom;
+}
+// true = this wheel event may tune; false = let it scroll the page
+function wheelMayTune(el, e){
+  lastMouse = {x:e.clientX, y:e.clientY};
+  if(performance.now()-lastPageScroll < 400) return false;
+  return pointerOver(el);
+}
+
+// ── Spectrum / panadapter ─────────────────────────────────────────────
+// Audio input: spectrum of the receiver's audio (0 Hz at the left).
+// IQ input: panadapter, +/-24 kHz of RF around the radio's frequency with
+// 0 Hz in the middle, and a waterfall underneath.
+const spec = { raw:null, iq:false, fs:48000, cols:null, floor:null, view:null, viewCen:null, W:0, H:0, msg:'', msgUntil:0 };
+const WF_STOPS = [[0,[0,8,20]],[0.25,[11,61,145]],[0.5,[0,166,200]],[0.7,[255,209,102]],[0.88,[248,81,73]],[1,[255,255,255]]];
+function wfColor(t){
+  t = Math.max(0, Math.min(1, t));
+  for(let i=1;i<WF_STOPS.length;i++){
+    const [t1,c1]=WF_STOPS[i];
+    if(t<=t1){ const [t0,c0]=WF_STOPS[i-1], u=(t-t0)/(t1-t0);
+      return [c0[0]+u*(c1[0]-c0[0]), c0[1]+u*(c1[1]-c0[1]), c0[2]+u*(c1[2]-c0[2])]; }
+  }
+  return [255,255,255];
+}
+function specFit(){
+  const c=$('spec'), W=Math.max(200, Math.round(c.clientWidth||560)), H=230;
+  if(c.width!==W || c.height!==H){ c.width=W; c.height=H; spec.cols=null; }
+  spec.W=W; spec.H=H;
+}
+function specReset(){
+  spec.raw=null; spec.cols=null; spec.floor=null; spec.viewCen=null;
+  specFit();
+  if(!scopePal) readScopePalette();
+  const g=$('spec').getContext('2d');
+  g.fillStyle=scopePal.bg; g.fillRect(0,0,spec.W,spec.H);
+  updateIqUi();
+}
+const sideSign = () => currentDemod()==='lsb' ? -1 : 1;
+function passCentre(){
+  if(mode==='bypass') return 1650;
+  const low=parseInt($('ssbLow').value,10), bw=parseInt($('ssbBw').value,10);
+  return low + bw/2;
+}
+function currentDemod(){
+  if(mode==='cw') return 'cw';
+  if(mode==='am') return $('amDet').value;
+  if(mode==='ssb'){
+    const v=$('sbSel').value;
+    if(v==='usb' || v==='lsb') return v;
+    return radioModeName==='LSB' ? 'lsb' : 'usb';
+  }
+  return 'usb';
+}
+// Passband, in Hz on the display's axis, for the overlay
+function passband(){
+  const low=parseInt($('ssbLow').value,10), high=low+parseInt($('ssbBw').value,10);
+  if(!spec.iq){
+    if(mode==='cw'){ const pt=parseInt($('cwPitch').value,10); return {a:pt-25, b:pt+25, mark:pt}; }
+    if(isVoice(mode)) return {a:low, b:high, mark:null};
+    return null;
+  }
+  const d=currentDemod(), o=iqOff;
+  if(d==='cw') return {a:o-250, b:o+250, mark:o};
+  if(d==='usb' || d==='lsb'){
+    const lo = mode==='bypass' ? 300 : low, hi = mode==='bypass' ? 3000 : high;
+    return d==='usb' ? {a:o+lo, b:o+hi, mark:o} : {a:o-hi, b:o-lo, mark:o};
+  }
+  const bw=Math.min(4500, high);
+  if(d==='samu') return {a:o, b:o+bw, mark:o};
+  if(d==='saml') return {a:o-bw, b:o, mark:o};
+  return {a:o-bw, b:o+bw, mark:o};
+}
+function specViewRange(){
+  if(!spec.iq){
+    const top = mode==='cw' ? 2000 : Math.min(spec.fs/2, parseInt($('ssbLow').value,10)+parseInt($('ssbBw').value,10)+700);
+    return {lo:0, hi:top};
+  }
+  const half=spec.fs/2, Z=Math.min(half, parseInt($('specZoom').value,10));
+  if(Z>=half) return {lo:-half, hi:half};
+  // Follow the listening point only when it nears the edge, so the display
+  // does not jump about with every click.
+  const pb=passband(), m = pb ? (pb.a+pb.b)/2 : iqOff;
+  if(spec.viewCen===null || Math.abs(m-spec.viewCen) > 0.8*Z) spec.viewCen = m;
+  spec.viewCen = Math.max(-half+Z, Math.min(half-Z, spec.viewCen));
+  return {lo:spec.viewCen-Z, hi:spec.viewCen+Z};
+}
+function binOf(hz){ return spec.iq ? hz/(spec.fs/4096) + 2048 : hz/(spec.fs/4096); }
+function hzOfBin(k){ return spec.iq ? (k-2048)*spec.fs/4096 : k*spec.fs/4096; }
+// Highest bin within +/-radius Hz of hz, refined by parabolic interpolation
+function snapPeak(hz, radius){
+  const r=spec.raw; if(!r) return hz;
+  const a=Math.max(1, Math.floor(binOf(hz-radius))), b=Math.min(r.length-2, Math.ceil(binOf(hz+radius)));
+  let bi=-1, bv=-1e9;
+  for(let k=a;k<=b;k++){
+    if(spec.iq && Math.abs(k-2048)<2) continue;        // not the DC spike in the centre
+    if(r[k]>bv){ bv=r[k]; bi=k; }
+  }
+  if(bi<0) return hz;
+  const yl=r[bi-1], yc=r[bi], yr=r[bi+1], den=yl-2*yc+yr;
+  return hzOfBin(bi + (den!==0 ? 0.5*(yl-yr)/den : 0));
+}
+function onSpectrum(d){
+  specFit();
+  if(spec.iq!==d.iq){ spec.iq=d.iq; spec.cols=null; spec.floor=null; spec.viewCen=null; updateIqUi(); }
+  spec.fs=d.fs; spec.raw=d.spec;
+  const W=spec.W, H=spec.H, TOP=Math.round(H*0.42);
+  const v=specViewRange(); spec.view=v;
+  const r=d.spec, row=new Float32Array(W);
+  for(let x=0;x<W;x++){
+    const k0=binOf(v.lo+(v.hi-v.lo)*x/W), k1=binOf(v.lo+(v.hi-v.lo)*(x+1)/W);
+    let a=Math.floor(k0), b=Math.floor(k1), m=-300;
+    if(b<=a){ const k=Math.max(0,Math.min(r.length-2,a)), f=k0-k; m=r[k]+(r[k+1]-r[k])*Math.max(0,Math.min(1,f)); }
+    else for(let k=Math.max(0,a);k<Math.min(r.length,b);k++) if(r[k]>m) m=r[k];
+    row[x]=m;
+  }
+  if(!spec.cols || spec.cols.length!==W) spec.cols=Float32Array.from(row);
+  else for(let x=0;x<W;x++) spec.cols[x]+=0.4*(row[x]-spec.cols[x]);
+  const sorted=Array.from(row).sort((p,q)=>p-q), fl=sorted[Math.floor(W*0.2)];
+  spec.floor = spec.floor===null ? fl : spec.floor+0.08*(fl-spec.floor);
+  // Scale: floor near the bottom, at least 66 dB tall, stretched when a
+  // signal is stronger than that so its peak is never cut off
+  let top=-300; for(let x=0;x<W;x++) if(spec.cols[x]>top) top=spec.cols[x];
+  const lo=spec.floor-6, span=Math.min(120, Math.max(66, top-lo+6));
+  const g=$('spec').getContext('2d');
+  if(!scopePal) readScopePalette();
+  // waterfall: scroll down one line, draw the newest at the top
+  g.drawImage($('spec'), 0, TOP, W, H-TOP-1, 0, TOP+1, W, H-TOP-1);
+  const img=g.createImageData(W,1);
+  for(let x=0;x<W;x++){ const c=wfColor((row[x]-(spec.floor-2))/48); img.data[4*x]=c[0]; img.data[4*x+1]=c[1]; img.data[4*x+2]=c[2]; img.data[4*x+3]=255; }
+  // passband edges as faint dots in the newest row, so they trace a line down the waterfall
+  { const pb0=passband(); if(pb0){ for(const f of [pb0.a,pb0.b]){ const x=Math.round((f-v.lo)/(v.hi-v.lo)*W); if(x>=0&&x<W){ img.data[4*x]=120; img.data[4*x+1]=150; img.data[4*x+2]=190; } } } }
+  g.putImageData(img,0,TOP);
+  // spectrum trace
+  g.fillStyle=scopePal.bg; g.fillRect(0,0,W,TOP);
+  const X=hz=>(hz-v.lo)/(v.hi-v.lo)*W;
+  const pb=passband();
+  if(pb){
+    g.fillStyle=scopePal.accent; g.globalAlpha=0.16;
+    // trace area only: anything drawn over the waterfall would scroll down with it
+    const xa=X(pb.a), xb=X(pb.b); g.fillRect(xa,0,Math.max(2,xb-xa),TOP); g.globalAlpha=1;
+    if(pb.mark!==null){ g.strokeStyle=scopePal.amber; g.lineWidth=1; g.beginPath(); g.moveTo(X(pb.mark)+0.5,0); g.lineTo(X(pb.mark)+0.5,TOP); g.stroke(); }
+  }
+  // grid + labels
+  const spanHz=v.hi-v.lo, steps=[100,200,250,500,1000,2000,2500,5000,10000,20000];
+  let st=steps[steps.length-1]; for(const x of steps) if(spanHz/x <= 7){ st=x; break; }
+  g.font='10px ui-monospace,monospace'; g.fillStyle=scopePal.text2; g.strokeStyle=scopePal.grid; g.lineWidth=1;
+  for(let f=Math.ceil(v.lo/st)*st; f<=v.hi; f+=st){
+    const x=Math.round(X(f))+0.5; g.beginPath(); g.moveTo(x,TOP-6); g.lineTo(x,TOP); g.stroke();
+    let lab;
+    if(spec.iq){
+      if(currentFreqHz){ lab=((currentFreqHz+iqCal()+f)/1e6).toFixed(st<1000?4:3); }
+      else lab=(f>0?'+':'')+(f/1000)+'k';
+    } else lab = f>=1000 ? (f/1000)+'k' : String(f);
+    const tw=g.measureText(lab).width;
+    if(x-tw/2>1 && x+tw/2<W-1) g.fillText(lab, x-tw/2, TOP-9);
+  }
+  if(spec.iq){                                          // centre = the radio's LO
+    const xc=X(0); if(xc>=0 && xc<=W){ g.strokeStyle=scopePal.grid; g.setLineDash([2,3]); g.beginPath(); g.moveTo(xc+0.5,0); g.lineTo(xc+0.5,TOP); g.stroke(); g.setLineDash([]); }
+  }
+  g.strokeStyle=scopePal.env; g.lineWidth=1.2; g.beginPath();
+  for(let x=0;x<W;x++){ const y=TOP-14-((spec.cols[x]-lo)/span)*(TOP-18); const yy=Math.max(1,Math.min(TOP-14,y)); x?g.lineTo(x,yy):g.moveTo(x,yy); }
+  g.stroke();
+  g.fillStyle=scopePal.text2; g.fillText((lo+span).toFixed(0)+' dBFS', 3, 10);
+  if(spec.msg && performance.now()<spec.msgUntil){ const tw=g.measureText(spec.msg).width; g.fillStyle=scopePal.amber; g.fillText(spec.msg, W-tw-4, 10); }
+}
+function specFlash(msg){ spec.msg=msg; spec.msgUntil=performance.now()+2500; }
+function iqCal(){ const v=parseFloat($('iqCal').value); return isFinite(v) ? v : 0; }
+function setIqOff(hz){
+  const lim=spec.fs/2-300;
+  iqOff=Math.max(-lim, Math.min(lim, hz));
+  pushParams(); updateListen();
+}
+function updateListen(){
+  const el=$('listenV'); if(!el) return;
+  if(!node){ el.textContent='—'; return; }
+  if(!iqActive){
+    el.textContent = mode==='cw' ? 'Detector pitch '+$('cwPitch').value+' Hz' : 'Receiver audio';
+    return;
+  }
+  const off=(iqOff>=0?'+':'')+(iqOff/1000).toFixed(3)+' kHz';
+  el.textContent = currentFreqHz
+    ? 'Listening '+formatFreq(Math.round(currentFreqHz+iqCal()+iqOff))+'  ('+off+' from centre)'
+    : 'Listening '+off+' from centre';
+}
+function showIqWarn(t){ const w=$('iqWarn'); if(!w) return; w.textContent=t; w.classList.toggle('hidden', !t); }
+function showIqStatus(q){
+  $('balV').textContent = $('iqBal').checked ? 'gain '+q.gain.toFixed(3)+'  phase '+q.phase.toFixed(1)+'°' : 'off';
+  $('nbThrV').textContent = $('nbThr').value+'×' + ($('nbOn').checked ? '  '+q.nbRate+'/s' : '');
+  const d=currentDemod();
+  $('pllV').textContent = d.startsWith('sam') ? (q.lock>0.9 ? 'locked '+(q.pllHz>=0?'+':'')+q.pllHz.toFixed(1)+' Hz' : 'searching…') : '';
+  if(q.mono) showIqWarn('Only one channel is arriving, so there is no Q signal. I/Q needs a stereo input — pick the QMX\'s own USB audio device.');
+}
+function updateIqPill(){
+  const el=$('iqPill'); if(!el) return;
+  if(!iqActive){ el.className='pill hidden'; return; }
+  if(!port) setPill('iqPill','warn','IQ (radio not switched)');
+  else if(iqRadio===true) setPill('iqPill','on','IQ on');
+  else if(iqRadio===false) setPill('iqPill','off','Radio not in IQ');
+  else setPill('iqPill','warn','IQ…');
+}
+function updateIqUi(){
+  const want=$('inType').value==='iq';
+  $('iqOpts').classList.toggle('hidden', !want);
+  const amIq = want && mode==='am';
+  $('amDetRow').classList.toggle('hidden', !amIq);
+  $('amDetHint').classList.toggle('hidden', !amIq);
+  const showIq = node ? iqActive : want;
+  $('specZoom').classList.toggle('hidden', !showIq);
+  $('specTitle').textContent = showIq ? 'Panadapter' : 'Audio spectrum';
+  $('specHint').innerHTML = showIq
+    ? 'Click a signal to listen to it — CW and AM snap to the carrier, SSB puts what you click in the middle of the passband. Scroll over the display to fine-tune (Shift = 100 Hz). The dotted line is the radio\'s own frequency; the knob still tunes the radio and the whole display moves with it. <b>Find pitch</b> and <b>Track</b> in CW move the listening point onto the signal.'
+    : 'Click a signal to tune to it. With CAT the radio is retuned so the signal lands on your CW pitch, or in the middle of the SSB passband. Without CAT, in CW, the click sets the detector\'s pitch instead. Scroll over the display to tune the radio.';
+}
+(function initSpectrum(){
+  const c=$('spec');
+  c.addEventListener('click', e=>{
+    const v=spec.view; if(!v || !spec.raw) return;
+    const r=c.getBoundingClientRect(), fx=(e.clientX-r.left)/r.width;
+    let hz=v.lo+fx*(v.hi-v.lo);
+    const pxHz=(v.hi-v.lo)/r.width;
+    if(spec.iq){
+      const d=currentDemod();
+      if(d==='usb' || d==='lsb') hz = hz - sideSign()*passCentre();
+      else hz = snapPeak(hz, Math.max(60, 8*pxHz));
+      setIqOff(Math.round(hz));
+      return;
+    }
+    const a = mode==='cw' ? snapPeak(hz, Math.max(40, 8*pxHz)) : hz;
+    if(port && currentFreqHz){
+      const target = mode==='cw' ? parseInt($('cwPitch').value,10) : passCentre();
+      // USB and CW: raising the dial lowers the tone. LSB and CW-R: the other way.
+      const dir = (radioModeName==='LSB' || radioModeName==='CW-R') ? -1 : 1;
+      const delta = Math.round(dir*(a-target));
+      currentFreqHz = Math.max(1000000, currentFreqHz + delta);
+      lastLocalTuneMs = performance.now();
+      setFreqDisplays(currentFreqHz); sendTuneCAT(currentFreqHz);
+      specFlash('retuned '+(delta>=0?'+':'')+delta+' Hz');
+    } else if(mode==='cw'){
+      const pv=Math.max(300, Math.min(1200, Math.round(a/10)*10));
+      $('cwPitch').value=pv; $('cwPitch').dispatchEvent(new Event('input'));
+      specFlash('detector pitch '+pv+' Hz');
+    } else specFlash('connect CAT to tune by clicking');
+  });
+  c.addEventListener('wheel', e=>{
+    if(!wheelMayTune(c, e)) return;           // page is scrolling: let it
+    e.preventDefault();
+    const step=(e.shiftKey?100:10)*(e.deltaY<0?1:-1);
+    if(spec.iq && iqActive) setIqOff(iqOff+step); else nudgeTune(step);
+  }, {passive:false});
+  window.addEventListener('resize', ()=>{ spec.cols=null; });
+})();
+
+// ── CAT ───────────────────────────────────────────────────────────────
+// Names per the QMX CAT manual 1_04_004. 8 = SWR Tune (the radio transmits);
+// this tool only ever SENDS 1, 2, 3 and 5.
+const MODE_MAP={'1':'LSB','2':'USB','3':'CW','4':'FM','5':'AM','6':'FSK','7':'CW-R','8':'SWR tune','9':'FSK-R'};
+
+// A QMX/QDX is a native USB virtual COM port: it ignores the baud rate (Web Serial
+// still needs a number). A rig on a serial cable goes through a USB-to-serial
+// adapter chip, where the speed is real, so the Speed box only shows for those.
+const UART_BRIDGE_VIDS=new Set([0x0403/*FTDI*/,0x1A86/*CH340*/,0x10C4/*CP210x*/,0x067B/*Prolific*/]);
+let catIsBridge=false;
+try{
+  const b=localStorage.getItem('qmx-dsp-catBaud'); if(b) $('baud').value=b;
+  if(localStorage.getItem('qmx-dsp-serialAdapter')==='1') $('baudRow').style.display='';
+}catch(_){}
+$('baud').addEventListener('change',()=>{ try{localStorage.setItem('qmx-dsp-catBaud',$('baud').value)}catch(_){}
+  if(port) catLog('info','Speed changed: disconnect and connect CAT again to use it'); });
+
+async function catConnect(){
+  if(!('serial' in navigator)){ alert('Web Serial not available — use Chrome or Edge.'); return; }
+  try{
+    port = await navigator.serial.requestPort();
+    const info=(port.getInfo&&port.getInfo())||{};
+    catIsBridge=UART_BRIDGE_VIDS.has(info.usbVendorId);
+    $('baudRow').style.display=catIsBridge?'':'none';
+    try{localStorage.setItem('qmx-dsp-serialAdapter',catIsBridge?'1':'0')}catch(_){}
+    await port.open({ baudRate: catIsBridge ? parseInt($('baud').value,10) : 115200 });   // 115200 ignored over USB
+    keepReading=true; readLoop();
+    $('catBtn').disabled=true; $('catDisc').disabled=false;
+    setPill('catPill','on','CAT open');
+    catLog('info', catIsBridge ? 'CAT connected at '+$('baud').value+' baud (serial cable)' : 'CAT connected by USB');
+    startPolling();
+    catSend('MD;'); catSend('FA;'); catSend('TQ;'); catSend('RG;'); catSend('AG;');
+    if(iqActive){ catSend('Q91;'); catSend('Q9;'); }       // IQ input already running: switch the radio now
+    setGainControls(true);
+    updateIqPill();
+  }catch(e){ setPill('catPill','off','CAT failed'); }
+}
+
+// Polls are issued one command per tick rather than in a burst: the QMX has to
+// service each request between its own DSP work, and firing three at once is
+// exactly the pressure that caused short reads during the 564-parameter dump.
+function startPolling(){
+  clearInterval(catTimer);
+  const rate = parseInt($('pollRate').value,10);
+  if(!rate){
+    catTimer=setInterval(()=>{
+      pollPhase++;
+      if($('autoMode').checked) pollSend('MD;');
+      pollSend('TQ;');
+      if(pollPhase % 4 === 0) pollSend(pollPhase % 8 === 0 ? 'RG;' : 'AG;');
+      if(iqActive && pollPhase % 4 === 2) pollSend('Q9;');
+    }, 2000);
+    return;
+  }
+  catTimer=setInterval(()=>{
+    pollPhase++;
+    // S-meter every tick, frequency every 2nd, mode every 4th
+    if(tDrag) return;                       // knob is authoritative mid-drag
+    // Four-tick cycle: mode/freq, S-meter, freq, TX state. TQ has its own slot
+    // every 4 ticks (it previously shared one with the gain reads, which made it
+    // every 8 — measured). RF and AF gain borrow an S-meter slot once every 16.
+    const ph = pollPhase % 4;
+    if(ph===0 && $('autoMode').checked) pollSend('MD;');
+    else if(ph % 2 === 0) pollSend('FA;');
+    else if(ph === 3) pollSend('TQ;');
+    else pollSend(pollPhase % 16 === 1 ? 'RG;' : pollPhase % 16 === 9 ? 'AG;'
+               : (iqActive && pollPhase % 8 === 5) ? 'Q9;' : 'SM;');
+  }, rate);
+}
+
+async function catDisconnect(reason){
+  // Deliberate disconnect while in IQ: put the radio back to normal audio
+  // first. (If the link was lost the radio is off or unplugged anyway.)
+  if(!reason && iqActive && port) await writeNow('Q90;');
+  keepReading=false;
+  clearInterval(catTimer); catTimer=null;
+  try{ if(reader){ await reader.cancel(); reader.releaseLock(); reader=null; } }catch(e){}
+  try{ if(port){ await port.close(); port=null; } }catch(e){}
+  $('catBtn').disabled=false; $('catDisc').disabled=true;
+  setPill('catPill','off', reason ? 'CAT lost' : 'CAT off');
+  // The last reply (e.g. "AG0214;") would otherwise linger as if current.
+  catLog('info', reason ? reason : 'CAT disconnected');
+  lastSMeter=null; currentFreqHz=0; tunePendingFreq=null; cmdQueue.length=0;
+  rgPending=null; agPending=null; lastRgFreq=null; setGainControls(false);
+  setRadioTx(false);
+  $('sRead').textContent='—'; $('sBar').style.width='0%';
+  setFreqDisplays(0);
+  iqRadio=null; radioModeName=null; updateIqPill(); updateListen();
+}
+
+// ── Single serial writer ──────────────────────────────────────────────
+// Both the poll loop and the tuning knob want to write. Two concurrent
+// getWriter() calls on the same port throw, so everything funnels through one
+// drain loop here. Tuning has priority and is LATEST-WINS (a pending frequency
+// is overwritten rather than queued), which is what keeps the knob feeling
+// immediate instead of playing back a backlog of stale positions.
+let writeBusy=false;
+const cmdQueue=[];
+let tunePendingFreq=null;
+
+function catSend(cmd, poll){ cmdQueue.push({c:cmd, poll:!!poll}); drainWrites(); }
+const pollSend = c => catSend(c, true);
+
+// ── CAT log: scrolling window, newest at the bottom, oldest dropped ──
+// With "Show polls" off, the routine once-a-second queries are hidden and a
+// reply is only shown when its value has changed (S-meter readings, which
+// change constantly, are left out), so what remains is what actually happened.
+const CAT_LOG_MAX = 300;
+const lastRx = {}, askedAt = {};
+function catLog(kind, text, poll){
+  const box=$('catLog'); if(!box) return;
+  const showPolls=$('logPolls').checked;
+  if(kind==='tx' && poll && !showPolls) return;
+  // a question you (not the poll) asked: always show its answer, changed or not
+  if(kind==='tx' && !poll && /^[A-Z][A-Z0-9];$/.test(text)) askedAt[text.slice(0,2)]=performance.now();
+  if(kind==='rx'){
+    const type=text.slice(0,2), prev=lastRx[type];
+    lastRx[type]=text;
+    const asked = askedAt[type] && performance.now()-askedAt[type] < 1500;
+    if(asked) delete askedAt[type];
+    if(!showPolls && !asked && (type==='SM' || prev===text)) return;
+  }
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;   // do not yank the view if you scrolled up to read
+  const d=new Date(), ts=[d.getHours(),d.getMinutes(),d.getSeconds()].map(v=>String(v).padStart(2,'0')).join(':');
+  const ln=document.createElement('div'); ln.className='ln';
+  const t=document.createElement('span'); t.className='t'; t.textContent=ts;
+  const m=document.createElement('span'); m.className=kind;
+  m.textContent=(kind==='tx'?'→ ':kind==='rx'?'← ':'• ')+text;
+  ln.append(t,m); box.appendChild(ln);
+  while(box.childElementCount > CAT_LOG_MAX) box.firstElementChild.remove();
+  if(atBottom) box.scrollTop = box.scrollHeight;
+}
+// Write one command now and wait for it (used just before closing the port)
+async function writeNow(cmd){
+  for(let i=0;i<30 && writeBusy;i++) await new Promise(r=>setTimeout(r,10));
+  try{ const w=port.writable.getWriter(); await w.write(new TextEncoder().encode(cmd)); w.releaseLock(); catLog('tx', cmd); }catch(e){}
+}
+
+function sendTuneCAT(freq){ tunePendingFreq=freq; drainWrites(); }
+
+// ── Radio RF / AF gain ─────────────────────────────────────────────────
+// Session-only CAT commands per the QMX CAT manual (1_04_004): RGn sets RF
+// gain in dB for the CURRENT band; AG0nnn sets AF gain in 0.25 dB steps
+// (000-799). Neither is stored in EEPROM — unlike the Band config menu route
+// (MM), which is, and which a dragged slider would wear out.
+let rgPending=null, agPending=null, gainLockUntil=0, gainConfirmTimer=null;
+let lastGainTx=0, gainFlushTimer=null, lastRgFreq=null;
+// At most one gain write per 60 ms: a fast drag would otherwise send one
+// command per slider step, and it is the QMX's processor time, not the
+// serial link, that is the scarce resource. Latest-wins, so the final
+// position always lands.
+function flushGains(){
+  if(gainFlushTimer) return;
+  const wait = Math.max(0, 60 - (performance.now() - lastGainTx));
+  gainFlushTimer = setTimeout(()=>{ gainFlushTimer=null; lastGainTx=performance.now(); drainWrites(); }, wait);
+}
+function sendRfGain(db){ rgPending=Math.round(db); flushGains(); afterGainChange('RG;'); }
+function sendAfGain(db){ agPending=Math.max(0,Math.min(799,Math.round(db*4))); flushGains(); afterGainChange('AG;'); }
+let gainConfirmCmds=new Set();
+function afterGainChange(readCmd){
+  // Ignore routine poll readbacks mid-drag (they would yank the slider back),
+  // then ask the radio what it actually set once the drag has settled.
+  gainLockUntil = performance.now() + 700;
+  clearTimeout(gainConfirmTimer);
+  // Read back only the gain that was moved: reading both left the AF reply
+  // (AG0091;) on the CAT readout after an RF change, which looked as if AG had
+  // been sent for RF gain.
+  gainConfirmCmds.add(readCmd);
+  gainConfirmTimer = setTimeout(()=>{ gainLockUntil=0; gainConfirmCmds.forEach(c=>catSend(c)); gainConfirmCmds.clear(); }, 450);
+}
+function showRfGain(db, fromRadio){
+  $('rfGainV').textContent = db+' dB' + (fromRadio ? '' : ' …');
+  if(fromRadio){
+    if(db > +$('rfGain').max) $('rfGain').max = db + 10;   // manual gives no hard maximum
+    $('rfGain').value = db;
+  }
+}
+function showAfGain(db, fromRadio){
+  $('afGainV').textContent = db.toFixed(2)+' dB' + (fromRadio ? '' : ' …');
+  if(fromRadio){
+    if(db > +$('afGain').max) $('afGain').max = Math.ceil(db + 10);
+    $('afGain').value = db;
+  }
+}
+function setGainControls(enabled){
+  $('rfGain').disabled = !enabled; $('afGain').disabled = !enabled;
+  if(!enabled){ $('rfGainV').textContent='—'; $('afGainV').textContent='—'; }
+}
+
+// ── Radio transmit state ──────────────────────────────────────────────
+// TQ; returns TQ0 (receive) or TQ1 (transmit); RX; forces receive at once
+// (QMX CAT manual 1_04_004). Polled routinely, and also asked on demand the
+// moment the input goes dead silent, which is what the QMX's receive audio
+// does during transmit.
+let radioTx=false, lastSilentAsk=0, txSince=0;
+function setRadioTx(on){
+  if(on===radioTx) return;
+  radioTx=on;
+  $('txPill').classList.toggle('hidden', !on);
+  $('txPill').className = 'pill tx' + (on ? '' : ' hidden');
+  $('txBanner').classList.toggle('show', on);
+  if(on){ txSince=Date.now(); $('txWhy').textContent=''; }
+  pushParams();
+}
+function onInputSilence(silent){
+  if(silent && port && performance.now()-lastSilentAsk > 500){
+    lastSilentAsk=performance.now(); pollSend('TQ;');
+  }
+}
+
+async function drainWrites(){
+  if(writeBusy || !port || !port.writable) return;
+  writeBusy=true;
+  try{
+    while(tunePendingFreq!==null || rgPending!==null || agPending!==null || cmdQueue.length){
+      let cmd, poll=false;
+      if(tunePendingFreq!==null){
+        cmd='FA'+String(tunePendingFreq).padStart(11,'0')+';';
+        tunePendingFreq=null;                  // latest wins
+      } else if(rgPending!==null){
+        cmd='RG'+rgPending+';'; rgPending=null;
+      } else if(agPending!==null){
+        cmd='AG0'+String(agPending).padStart(3,'0')+';'; agPending=null;
+      } else {
+        const it=cmdQueue.shift(); cmd=it.c; poll=it.poll;
+      }
+      try{
+        const w=port.writable.getWriter();
+        await w.write(new TextEncoder().encode(cmd));
+        w.releaseLock();
+        catLog('tx', cmd, poll);
+      }catch(e){ break; }
+    }
+  } finally { writeBusy=false; }
+}
+
+async function readLoop(){
+  let buf='';
+  try{
+    reader = port.readable.getReader();
+    while(keepReading){
+      const {value,done} = await reader.read();
+      if(done){ if(keepReading) linkLost(); break; }
+      buf += new TextDecoder().decode(value);
+      let i;
+      while((i=buf.indexOf(';'))>=0){
+        handleCat(buf.slice(0,i+1));
+        buf = buf.slice(i+1);
+      }
+    }
+  }catch(e){ if(keepReading) linkLost(); }
+}
+function linkLost(){
+  if(!port) return;
+  reader=null;                       // the stream is already dead; nothing to cancel
+  catDisconnect('link lost — radio off or unplugged?');
+}
+if('serial' in navigator && navigator.serial.addEventListener){
+  navigator.serial.addEventListener('disconnect', e => { if(port && e.target===port) linkLost(); });
+}
+
+function handleCat(resp){
+  catLog('rx', resp.trim());
+
+  // Frequency — Kenwood-style FA followed by 11 digits.
+  // While the knob is being turned (or just after), the radio's reply lags
+  // behind what the user is doing, so accepting it would drag the display
+  // backwards mid-turn. Hold it off briefly — same lock the dashboard uses.
+  const rg = resp.match(/^RG(\d{1,3});/);
+  if(rg){ if(performance.now() >= gainLockUntil) showRfGain(parseInt(rg[1],10), true); return; }
+  const tq = resp.match(/^TQ([01]);/);
+  if(tq){ setRadioTx(tq[1]==='1'); return; }
+  const q9 = resp.match(/^Q9([01]);/);
+  if(q9){
+    iqRadio = q9[1]==='1'; updateIqPill();
+    // Radio dropped out of IQ while we expect it (e.g. switched in its own menu):
+    // ask again, at most every 5 s
+    if(iqActive && !iqRadio && performance.now()-lastQ91 > 5000){ lastQ91=performance.now(); catSend('Q91;'); catSend('Q9;'); }
+    return;
+  }
+  const ag = resp.match(/^AG0?(\d{3});/);
+  if(ag){ if(performance.now() >= gainLockUntil) showAfGain(parseInt(ag[1],10)/4, true); return; }
+
+  const fa = resp.match(/^FA(\d{11});/);
+  if(fa){
+    const hz = parseInt(fa[1],10);
+    const tuning = !!tDrag || (performance.now()-lastLocalTuneMs) < TUNE_LOCK_MS;
+    if(!tuning){ currentFreqHz = hz; setFreqDisplays(hz); updateListen(); }
+    // RF gain is per band: re-read it as soon as the frequency lands in
+    // another band, rather than waiting for the next scheduled gain poll.
+    if(lastRgFreq===null || Math.abs(hz - lastRgFreq) > 500000){ lastRgFreq = hz; catSend('RG;'); }
+    else if(!currentFreqHz){ currentFreqHz = hz; }
+    return;
+  }
+
+  // S-meter — SM0nnnn; . The raw scale is radio-specific, so this is shown as
+  // the radio's own reading rather than being converted to S-units, which
+  // would imply a calibration we have not verified against this rig.
+  const sm = resp.match(/^SM\d?(\d{4});/);
+  if(sm){
+    const v = parseInt(sm[1],10);
+    lastSMeter = v;
+    $('sRead').textContent = String(v);
+    $('sBar').style.width = Math.min(100, (v/30)*100).toFixed(0)+'%';
+    return;
+  }
+
+  const m = resp.match(/^MD(\d);/);
+  if(!m) return;
+  const name = MODE_MAP[m[1]] || ('MD'+m[1]);
+  setPill('modePill', 'on', 'Mode '+name);
+  if(modeRequest && performance.now() < modeRequest.until){
+    const ok = name===modeRequest.want || (modeRequest.want==='CW' && name==='CW-R');
+    if(!ok){
+      // The radio did not take the mode (e.g. AM on firmware without it). Keep
+      // the tool's choice and stop following, or the next poll would switch
+      // the tool straight back to what the radio is doing.
+      $('autoMode').checked=false; scheduleSave();
+      setPill('modePill','warn','Radio stayed in '+name);
+      radioModeName = name; modeRequest = null;
+      return;
+    }
+    modeRequest = null;
+  }
+  if(name!==radioModeName){
+    radioModeName = name;
+    if(iqActive && mode==='ssb' && $('sbSel').value==='auto') pushParams();   // sideband follows the radio
+  }
+  if(!$('autoMode').checked) return;
+  const want = (name==='CW'||name==='CW-R') ? 'cw'
+             : (name==='LSB'||name==='USB') ? 'ssb'
+             : name==='AM' ? 'am' : 'bypass';
+  if(want!==mode) setMode(want);
+}
+
+// ── Tuning knob (from qmx-health-dashboard FinalV19) ──────────────────
+let currentFreqHz = 0;
+let tuneRotDeg = -90;              // 12 o'clock; CSS pointer sits at top
+let tDrag = null;
+let lastLocalTuneMs = -1e9;          // not 0: a reply arriving in the first second after page load was being ignored
+const TUNE_LOCK_MS = 900;          // ignore FA polls briefly after local tuning
+
+function formatFreq(hz){
+  const n=parseInt(hz);
+  if(isNaN(n)||!n) return '— — —';
+  const mhz=(n/1e6).toFixed(6);
+  const [int,dec]=mhz.split('.');
+  return int+'.'+dec.slice(0,3)+' '+dec.slice(3);
+}
+
+// One helper updating every frequency readout, so the knob's own display and
+// the main one can never drift apart or update at different rates.
+function setFreqDisplays(hz){
+  const t = formatFreq(hz);
+  const a = $('vfo-freq-knob'); if(a) a.textContent = t;
+  const b = $('freqRead');      if(b) b.textContent = t;
+}
+
+function drawTuneKnob(){
+  const k = $('tuningKnob');
+  if(k) k.style.transform = `rotate(${tuneRotDeg}deg)`;
+}
+
+// Stepped tuning from the arrow keys and mouse wheel.
+// Each step turns the dial by a visible detent, like a stepped encoder. It
+// used to turn 1 degree per 100 Hz, so a 10 Hz key press moved the dial a
+// tenth of a degree — five presses were invisible and the keys looked dead.
+// The dial also turns when no frequency is known yet (no CAT), so a key press
+// always gives feedback; the frequency itself only changes once it is known.
+const KNOB_DETENT_DEG = { 10:6, 1000:12, 10000:20 };
+function nudgeTune(deltaHz){
+  const mag = Math.abs(deltaHz);
+  const det = KNOB_DETENT_DEG[mag] || Math.max(4, Math.min(30, mag/100));
+  tuneRotDeg += Math.sign(deltaHz) * det;
+  drawTuneKnob();
+  if(!currentFreqHz){
+    if(iqActive && !port) setIqOff(iqOff + deltaHz);   // SDR without CAT: the knob moves where we listen
+    return;
+  }
+  currentFreqHz = Math.max(1000000, currentFreqHz + deltaHz);
+  lastLocalTuneMs = performance.now();
+  setFreqDisplays(currentFreqHz); updateListen();
+  if(port) sendTuneCAT(currentFreqHz);
+}
+
+function tuneMouseDown(e){
+  e.preventDefault();
+  const knob = $('tuningKnob');
+  const r = knob.getBoundingClientRect();
+  const cx = r.left + r.width/2, cy = r.top + r.height/2;
+  const ang = Math.atan2(e.clientY-cy, e.clientX-cx)*180/Math.PI;
+  tDrag = { cx, cy, lastAng: ang };
+  tuneRotDeg = ang + 90;           // needle grabs under the pointer
+  drawTuneKnob();
+  if(!document.getElementById('knob-drag-style')){
+    const st=document.createElement('style');
+    st.id='knob-drag-style';
+    st.textContent='* { cursor: default !important; }';
+    document.head.appendChild(st);
+  }
+  document.addEventListener('mousemove', tuneMouseMove);
+  document.addEventListener('mouseup',   tuneMouseUp);
+}
+
+function tuneMouseMove(e){
+  if(!tDrag) return;
+  const ang = Math.atan2(e.clientY-tDrag.cy, e.clientX-tDrag.cx)*180/Math.PI;
+  let dAng = ang - tDrag.lastAng;
+  if(dAng >  180) dAng -= 360;
+  if(dAng < -180) dAng += 360;
+  tDrag.lastAng = ang;
+  tuneRotDeg = ang + 90;           // needle hugs the cursor
+  const hzDelta = Math.round(dAng * 100 / 10) * 10;   // 100 Hz/deg, 10 Hz steps
+  if(hzDelta !== 0 && !currentFreqHz && iqActive && !port) setIqOff(iqOff + hzDelta);
+  if(hzDelta !== 0 && currentFreqHz){
+    currentFreqHz = Math.max(1000000, currentFreqHz + hzDelta);
+    lastLocalTuneMs = performance.now();
+    setFreqDisplays(currentFreqHz); updateListen();
+    if(port) sendTuneCAT(currentFreqHz);
+  }
+  drawTuneKnob();
+}
+
+function tuneMouseUp(){
+  if(!tDrag) return;
+  document.removeEventListener('mousemove', tuneMouseMove);
+  document.removeEventListener('mouseup',   tuneMouseUp);
+  const st=document.getElementById('knob-drag-style'); if(st) st.remove();
+  tDrag=null;
+}
+
+(function initTuneKnob(){
+  const card = $('knob-card-tune');
+  if(!card) return;
+  // Arrow keys tune whenever the pointer is over the tuning panel — regardless
+  // of what has keyboard focus. Listening at document level in the capture
+  // phase means a slider or list clicked earlier cannot also react to the
+  // same key press while you are tuning.
+  // highlight follows the pointer's real position, including when the page scrolls under it
+  const hot = ()=> card.classList.toggle('knob-hot', pointerOver(card));
+  document.addEventListener('mousemove', hot);
+  window.addEventListener('scroll', hot, {passive:true});
+  card.addEventListener('wheel', e=>{
+    if(!wheelMayTune(card, e)) return;        // page is scrolling: let it
+    e.preventDefault(); nudgeTune(e.deltaY<0?10:-10);
+  }, {passive:false});
+  $('tuningKnob').addEventListener('mousedown', tuneMouseDown);
+  document.addEventListener('keydown', e=>{
+    if(!pointerOver(card)) return;
+    const up = e.key==='ArrowUp' || e.key==='ArrowRight';
+    const dn = e.key==='ArrowDown' || e.key==='ArrowLeft';
+    if(!up && !dn) return;
+    e.preventDefault(); e.stopPropagation();
+    const step = e.ctrlKey ? 10000 : e.shiftKey ? 1000 : 10;
+    nudgeTune(up ? step : -step);
+  }, true);
+  drawTuneKnob();
+})();
+
+// ── UI ────────────────────────────────────────────────────────────────
+function setPill(id, cls, text){
+  const el=$(id);
+  el.className='pill '+(cls||'');
+  el.textContent=text;
+}
+
+// ── Per-mode voice settings (SSB and AM share the processing, not the settings) ──
+const isVoice = m => m==='ssb' || m==='am';
+const VOICE_DEFAULTS = {
+  ssb: { bw:2400, low:300, nrOn:false, nrStr:5, anfOn:false, eqPreset:'flat', eq:[0,0,0,0,0] },
+  // AM: wider audio, real bass, and a warmer EQ
+  am:  { bw:5000, low:100, nrOn:false, nrStr:5, anfOn:false, eqPreset:'warm', eq:[3,2,0,-2,-3] }
+};
+let voiceSettings = JSON.parse(JSON.stringify(VOICE_DEFAULTS));
+
+function readVoiceUI(){
+  return { bw:parseInt($('ssbBw').value,10), low:parseInt($('ssbLow').value,10),
+           nrOn:$('nrOn').checked, nrStr:parseInt($('nrStr').value,10), anfOn:$('anfOn').checked,
+           eqPreset:$('eqPreset').value, eq:[0,1,2,3,4].map(i=>parseInt($('eq'+i).value,10)) };
+}
+function writeVoiceUI(v){
+  $('ssbBw').value=String(v.bw); $('ssbLow').value=v.low; $('ssbLowV').textContent=v.low+' Hz';
+  $('nrOn').checked=v.nrOn; $('nrStr').value=v.nrStr; $('nrStrV').textContent=v.nrStr;
+  $('anfOn').checked=v.anfOn; $('anfV').textContent=v.anfOn?'watching — none found':'off';
+  $('eqPreset').value=v.eqPreset;
+  v.eq.forEach((g,i)=>{ $('eq'+i).value=g; showEqVal(i); });
+}
+
+function setMode(m){
+  if(isVoice(mode) && mode!==m) voiceSettings[mode]=readVoiceUI();   // keep the mode we are leaving
+  const prev=mode; mode=m;
+  document.querySelectorAll('.modebtn').forEach(b=>b.classList.toggle('active', b.dataset.mode===m));
+  $('cwPanel').classList.toggle('hidden', m!=='cw');
+  $('decPanel').classList.toggle('hidden', m!=='cw');
+  $('ssbPanel').classList.toggle('hidden', !isVoice(m));
+  updateIqUi();
+  if(isVoice(m) && prev!==m){
+    writeVoiceUI(voiceSettings[m]);
+    $('voiceLbl').textContent = (m==='am'?'AM':'SSB') + ' settings — remembered separately from ' + (m==='am'?'SSB':'AM');
+  }
+  hist.length=0;
+  pushParams();
+}
+
+// ── Persistence ──
+const SETTINGS_KEY='qmx-dsp-settings';
+const CW_KEYS=['cwPitch','cwOut','cwBlend','cwQ','cwDeb'];
+let saveTimer=null, loading=false;
+function scheduleSave(){ if(loading) return; clearTimeout(saveTimer); saveTimer=setTimeout(saveSettings,300); }
+function saveSettings(){
+  if(isVoice(mode)) voiceSettings[mode]=readVoiceUI();
+  const cw={}; CW_KEYS.forEach(k=>cw[k]=$(k).value); cw.trackPitch=$('trackPitch').checked; cw.clickRej=$('clickRej').checked; cw.morseGate=$('morseGate').checked; cw.cwDet=$('cwDet').value;
+  try{ localStorage.setItem(SETTINGS_KEY, JSON.stringify({ v:1, mode, voice:voiceSettings, cw,
+    common:{ gain:$('gain').value, agc:$('agc').checked, pollRate:$('pollRate').value, autoMode:$('autoMode').checked, logPolls:$('logPolls').checked },
+    iq:{ inType:$('inType').value, nbOn:$('nbOn').checked, nbThr:$('nbThr').value, iqBal:$('iqBal').checked,
+         sbSel:$('sbSel').value, iqSwap:$('iqSwap').checked, iqCal:$('iqCal').value, amDet:$('amDet').value,
+         specZoom:$('specZoom').value } })); }catch(e){}
+}
+function loadSettings(){
+  let st=null; try{ st=JSON.parse(localStorage.getItem(SETTINGS_KEY)||'null'); }catch(e){}
+  loading=true;
+  try{
+    if(st && st.voice){
+      ['ssb','am'].forEach(m=>{ if(st.voice[m]) voiceSettings[m]=Object.assign({}, VOICE_DEFAULTS[m], st.voice[m]); });
+    }
+    if(st && st.cw){
+      CW_KEYS.forEach(k=>{ if(st.cw[k]!==undefined){ $(k).value=st.cw[k]; $(k).dispatchEvent(new Event('input')); } });
+      $('trackPitch').checked=!!st.cw.trackPitch;
+      if(st.cw.clickRej!==undefined) $('clickRej').checked=!!st.cw.clickRej;
+      if(st.cw.morseGate!==undefined) $('morseGate').checked=!!st.cw.morseGate;
+      if(st.cw.cwDet==='weak' || st.cw.cwDet==='classic') $('cwDet').value=st.cw.cwDet;
+    }
+    if(st && st.common){
+      if(st.common.gain!==undefined){ $('gain').value=st.common.gain; $('gain').dispatchEvent(new Event('input')); }
+      if(st.common.agc!==undefined) $('agc').checked=!!st.common.agc;
+      if(st.common.pollRate!==undefined) $('pollRate').value=st.common.pollRate;
+      if(st.common.autoMode!==undefined) $('autoMode').checked=!!st.common.autoMode;
+      if(st.common.logPolls!==undefined) $('logPolls').checked=!!st.common.logPolls;
+    }
+    if(st && st.iq){
+      const q=st.iq;
+      if(q.inType) $('inType').value=q.inType;
+      if(q.nbOn!==undefined) $('nbOn').checked=!!q.nbOn;
+      if(q.nbThr!==undefined){ $('nbThr').value=q.nbThr; $('nbThrV').textContent=q.nbThr+'×'; }
+      if(q.iqBal!==undefined) $('iqBal').checked=!!q.iqBal;
+      if(q.sbSel) $('sbSel').value=q.sbSel;
+      if(q.iqSwap!==undefined) $('iqSwap').checked=!!q.iqSwap;
+      if(q.iqCal!==undefined) $('iqCal').value=q.iqCal;
+      if(q.amDet) $('amDet').value=q.amDet;
+      if(q.specZoom) $('specZoom').value=q.specZoom;
+    }
+    mode='cw';                                   // so setMode writes the saved voice mode's UI
+    setMode(st && st.mode ? st.mode : 'cw');
+  } finally { loading=false; }
+}
+$('voiceReset').onclick=()=>{
+  if(!isVoice(mode)) return;
+  voiceSettings[mode]=JSON.parse(JSON.stringify(VOICE_DEFAULTS[mode]));
+  writeVoiceUI(voiceSettings[mode]); pushParams();
+};
+
+// With CAT connected, CW, SSB and AM also switch the radio (MD3 = CW, MD2 = USB,
+// MD1 = LSB, MD5 = AM, per the QMX CAT manual 1_04_004). For SSB the radio's
+// current sideband is kept if it is already on one; otherwise LSB below 10 MHz
+// (except 60 m, which is USB) and USB above. Bypass has no radio equivalent:
+// it changes only this tool's processing, and "Follow radio" is switched off
+// so the next poll does not switch it straight back. If the radio does not
+// accept AM (older firmware), the read-back shows its real mode in the Mode pill.
+let modeRequest = null;       // mode just asked of the radio, to spot a refusal
+function ssbSidebandFor(hz){
+  if(radioModeName==='LSB') return 'MD1;';
+  if(radioModeName==='USB') return 'MD2;';
+  const lsb = hz && hz < 10e6 && !(hz >= 5.25e6 && hz <= 5.45e6);
+  return lsb ? 'MD1;' : 'MD2;';
+}
+document.querySelectorAll('.modebtn').forEach(b=>{
+  b.onclick=()=>{
+    const m=b.dataset.mode;
+    if(port && (m==='cw' || m==='ssb' || m==='am')){
+      const cmd = m==='cw' ? 'MD3;' : m==='am' ? 'MD5;' : ssbSidebandFor(currentFreqHz);
+      modeRequest = { want: {'MD1;':'LSB','MD2;':'USB','MD3;':'CW','MD5;':'AM'}[cmd], until: performance.now()+2500 };
+      catSend(cmd);
+      catSend('MD;');                       // read it back so the Mode pill shows what the radio did
+    } else {
+      $('autoMode').checked=false;
+    }
+    setMode(m);
+  };
+});
+
+const liveBind=[['cwPitch','cwPitchV',v=>v+' Hz'],['cwOut','cwOutV',v=>v+' Hz'],
+  ['cwBlend','cwBlendV',v=>v+'%'],['cwQ','cwQV',v=>v],['cwDeb','cwDebV',v=>v+' ms'],
+  ['ssbLow','ssbLowV',v=>v+' Hz'],['gain','gainV',v=>v+'%']];
+liveBind.forEach(([id,out,fmt])=>{
+  $(id).addEventListener('input',()=>{ $(out).textContent=fmt($(id).value); pushParams(); });
+});
+$('ssbBw').addEventListener('change',pushParams);
+$('agc').addEventListener('change',pushParams);
+
+$('pollRate').addEventListener('change',()=>{ if(port) startPolling(); scheduleSave(); });
+$('forceRx').onclick=()=>{
+  if(!port){ $('txWhy').textContent=' CAT is not connected, so the tool cannot switch the radio.'; return; }
+  catSend('RX;'); setTimeout(()=>catSend('TQ;'), 150);
+  $('txWhy').textContent=' Receive requested — if the beacon schedule is enabled it will key up again at its next slot.';
+};
+$('rfGain').addEventListener('input',()=>{ const v=parseInt($('rfGain').value,10); showRfGain(v,false); sendRfGain(v); });
+$('afGain').addEventListener('input',()=>{ const v=parseFloat($('afGain').value); showAfGain(v,false); sendAfGain(v); });
+$('autoMode').addEventListener('change',scheduleSave);
+$('findPitch').onclick=()=>{
+  if(node) node.port.postMessage({ findPitch:true });
+};
+$('trackPitch').addEventListener('change',pushParams);
+$('cwDet').addEventListener('change',()=>{ hist.length=0; pushParams(); });
+$('morseGate').addEventListener('change',()=>{ $('gateV').textContent=$('morseGate').checked?'waiting for morse…':'off — always audible'; pushParams(); });
+$('decClear').onclick=()=>{ $('decText').textContent=''; };
+$('clickRej').addEventListener('change',()=>{ clickRate.t=0; $('clickV').textContent=$('clickRej').checked?'—':'off'; pushParams(); });
+function currentTheme(){ return document.documentElement.getAttribute('data-theme')==='light' ? 'light' : 'dark'; }
+function applyTheme(t){
+  document.documentElement.setAttribute('data-theme', t);
+  try { localStorage.setItem('qmx-dsp-theme', t); } catch(e){}
+  // Button offers the OTHER theme, so its label says what clicking will do
+  $('themeBtn').textContent = t==='light' ? '☾ Dark' : '☀ Light';
+  readScopePalette();
+  drawScope();
+}
+$('themeBtn').onclick=()=>applyTheme(currentTheme()==='light' ? 'dark' : 'light');
+$('themeBtn').textContent = currentTheme()==='light' ? '☾ Dark' : '☀ Light';
+
+// ── Equaliser UI ──
+const EQ_UI = [['200 Hz','low shelf'],['500 Hz',''],['1 kHz',''],['2 kHz',''],['3 kHz','high shelf']];
+const EQ_PRESETS = { flat:[0,0,0,0,0], clarity:[-6,-2,0,4,2], warm:[3,2,0,-2,-3], dx:[-9,-3,2,5,0] };
+$('eqRows').innerHTML = EQ_UI.map(([f,t],i)=>`
+  <div class="row">
+    <label for="eq${i}">${f}${t?' <span style="font-size:.7rem">('+t+')</span>':''}</label>
+    <input type="range" id="eq${i}" min="-12" max="12" step="1" value="0">
+    <span class="val" id="eq${i}V">0 dB</span>
+  </div>`).join('');
+function showEqVal(i){ const v=parseInt($('eq'+i).value,10); $('eq'+i+'V').textContent=(v>0?'+':'')+v+' dB'; }
+EQ_UI.forEach((_,i)=>{
+  $('eq'+i).addEventListener('input',()=>{ showEqVal(i); $('eqPreset').value='custom'; pushParams(); });
+});
+$('eqPreset').addEventListener('change',()=>{
+  const g=EQ_PRESETS[$('eqPreset').value]; if(!g) return;
+  g.forEach((v,i)=>{ $('eq'+i).value=v; showEqVal(i); });
+  pushParams();
+});
+$('nrOn').addEventListener('change',pushParams);
+$('inType').addEventListener('change',()=>{
+  updateIqUi(); scheduleSave();
+  if(node){ stop(); start(); }                 // capture setup differs: restart
+});
+['nbOn','iqBal','iqSwap','sbSel','amDet'].forEach(id=>$(id).addEventListener('change',()=>{ pushParams(); updateListen(); }));
+$('nbThr').addEventListener('input',()=>{ $('nbThrV').textContent=$('nbThr').value+'×'; pushParams(); });
+$('iqCal').addEventListener('input',()=>{ updateListen(); scheduleSave(); });
+$('specZoom').addEventListener('change',()=>{ spec.viewCen=null; spec.cols=null; scheduleSave(); });
+// Closing the page while in IQ mode: try to give the radio its audio back.
+// Best effort only — the browser may not wait for the write — but Q9 is
+// session-only, so switching the radio off and on always restores it.
+window.addEventListener('beforeunload', ()=>{
+  if(port && iqActive && port.writable){ try{ const w=port.writable.getWriter(); w.write(new TextEncoder().encode('Q90;')); w.releaseLock(); }catch(e){} }
+});
+$('anfOn').addEventListener('change',()=>{ if(!$('anfOn').checked) $('anfV').textContent='off'; pushParams(); });
+$('nrStr').addEventListener('input',()=>{ $('nrStrV').textContent=$('nrStr').value; pushParams(); });
+
+$('startBtn').onclick=start;
+$('stopBtn').onclick=stop;
+$('refreshDev').onclick=async()=>{
+  try{ const s=await navigator.mediaDevices.getUserMedia({audio:true}); s.getTracks().forEach(t=>t.stop()); }catch(e){}
+  listDevices();
+};
+$('catBtn').onclick=catConnect;
+$('logClear').onclick=()=>{ $('catLog').innerHTML=''; };
+$('logPolls').addEventListener('change',scheduleSave);
+$('catDisc').onclick=()=>catDisconnect();
+
+loadSettings();
+listDevices();
+drawScope();
+specReset();
+updateListen();
+</script>
+</body>
+</html>
